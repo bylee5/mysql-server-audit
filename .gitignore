@@ -1,0 +1,6 @@
+ref/
+out/
+*.o
+*.so
+tests/unit/*.exe
+tests/unit/unit_tests
