@@ -1,7 +1,7 @@
 # MySQL Community 8.4 Audit Plugin 개발 계획
 
 > 문서 상태: v3 (결정 사항 반영, 개발 착수)
-> 대상 서버: MySQL Community Server **8.4.7**, **9.7.4** (2026-11-30 추가) / **Amazon Linux 2023**
+> 대상 서버: MySQL Community Server **8.4.7**, **9.7.4**, **26.10.0** (9.7.4·26.10.0은 2026-11-30 추가) / **Amazon Linux 2023**
 > 기준 모델: **AWS RDS for MySQL의 감사 기능 (`MARIADB_AUDIT_PLUGIN` 옵션)**
 > 플러그인 이름(가칭): `server_audit`
 
@@ -401,6 +401,7 @@ mysql-test/suite/server_audit/   # MTR 테스트 + RDS 골든 파일
 7. 규정 준수 요건 (개인정보보호법, ISMS-P, 전자금융감독규정 등) => 없음
 8. 배포 형태 (사내 전용 vs 오픈소스 공개 — GPLv2 의무 검토) => 사내 전용 → 2026-11-30 GitHub 공개 저장소로 변경 (bylee5/mysql-server-audit, v0.2.0부터)
 9. (2026-11-30 추가) MySQL 9.7 지원 => 진행. 같은 소스로 버전별 빌드. 9.x 전용 명령 분류: `LIBRARY` = DDL, `MASKING POLICY` = DCL
+10. (2026-11-30 추가) MySQL 26.10.0 지원 => 진행. v0.4.0으로 릴리스
 
 ---
 
@@ -423,9 +424,12 @@ mysql-test/suite/server_audit/   # MTR 테스트 + RDS 골든 파일
   - 9.x 전용 명령 분류 추가: `CREATE/ALTER/DROP LIBRARY` = `QUERY_DDL`, `CREATE/DROP MASKING POLICY` = `QUERY_DCL` (빌드 시 `my_sqlcommand.h`로 자동 감지)
   - 빌드 환경: 9.7은 curl, WebAuthn(libudev) 개발 라이브러리를 요구 → 플러그인과 무관하므로 `-DWITH_CURL=none -DWITH_AUTHENTICATION_WEBAUTHN=OFF`
   - 빌드·테스트 스크립트에 `MYSQL_VERSION` 인자 추가, 결과물은 `out/mysql-<버전>/`
+- **MySQL 26.10.0 지원 (2026-11-30, v0.4.0)**
+  - 감사 플러그인 API, `plugin.h`, 이벤트 전달 코드, `my_sqlcommand.h`가 9.7.4와 동일 → 코드·빌드 환경 변경 없이 빌드됨
 - 테스트
   - 8.4.7: 단위 95개, 기능 검증 29개 통과
   - 9.7.4: 단위 102개, 기능 검증 36개(9.x 명령 7개 포함) 통과, MariaDB 비교에서 8.4.7과 출력 차이는 클라이언트 동작 1줄뿐
+  - 26.10.0: 단위 102개, 기능 검증 36개 통과, MariaDB 비교 출력이 9.7.4와 동일
 - 문서: [README.md](README.md), [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) (MariaDB/RDS와의 차이)
 
 ### 남은 작업

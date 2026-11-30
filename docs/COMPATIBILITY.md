@@ -29,9 +29,9 @@ RDS도 MySQL 위에서 동작하므로 RDS에서도 같을 가능성이 높지�
 | 인증 실패 후 | `FAILED_CONNECT`만 기록 (MySQL 서버가 연결 종료 이벤트를 보내지 않음) | `FAILED_CONNECT` 다음에 `DISCONNECT` |
 | `mysql` 8.4 클라이언트 접속 시 | 클라이언트가 자동으로 보내는 `select @@version_comment limit 1`, `select $$`(1064 오류)가 기록됨 | `mariadb` 클라이언트는 이런 문장을 보내지 않음 |
 
-### MySQL 8.4.7과 9.7.4의 차이
+### MySQL 버전 간 차이 (8.4.7 / 9.7.4 / 26.10.0)
 
-같은 시나리오(`tests/integration/run.sh`)에서 플러그인 출력은 아래 한 줄만 다릅니다. 둘 다 플러그인이 아니라 서버나 클라이언트 쪽 차이입니다.
+같은 시나리오(`tests/integration/run.sh`)에서 8.4.7과 9.7.4의 플러그인 출력은 아래 한 줄만 다릅니다. 이 차이는 플러그인이 아니라 서버나 클라이언트 쪽에서 생깁니다. 26.10.0의 출력은 9.7.4와 완전히 같습니다. 26.10.0의 감사 플러그인 API와 SQL 명령 목록도 9.7.4와 같으므로, 아래 표의 9.7.4 항목은 26.10.0에도 그대로 해당합니다.
 
 | 항목 | 8.4.7 | 9.7.4 |
 |---|---|---|
@@ -46,7 +46,7 @@ RDS도 MySQL 위에서 동작하므로 RDS에서도 같을 가능성이 높지�
 | `queryid` | 기록되는 쿼리마다 1씩 증가하는 플러그인 자체 카운터 (서버 재시작 시 다시 시작) | MySQL에서 동작할 때도 플러그인 자체 카운터를 쓰지만, 기록하지 않는 이벤트에서도 증가함 |
 | DCL 문장의 `database` 필드 | 세션의 현재 DB | `mysql`로 기록되는 경우가 있음 |
 | 명령 분류 | MariaDB 분류에 더해, `CREATE/ALTER/DROP EVENT`는 `QUERY_DDL`, `ALTER USER`·`SET PASSWORD`·`SET DEFAULT ROLE`은 `QUERY_DCL`로 분류 | 위 문장들은 `QUERY`로만 기록됨 |
-| MySQL 9.x 전용 명령 | `CREATE/ALTER/DROP LIBRARY`는 `QUERY_DDL`, `CREATE/DROP MASKING POLICY`는 `QUERY_DCL`. `SHOW CREATE ...`는 `QUERY`로만 기록 | 해당 명령 없음 |
+| MySQL 9.x 이상(9.7, 26.10) 전용 명령 | `CREATE/ALTER/DROP LIBRARY`는 `QUERY_DDL`, `CREATE/DROP MASKING POLICY`는 `QUERY_DCL`. `SHOW CREATE ...`는 `QUERY`로만 기록 | 해당 명령 없음 |
 | `server_audit_logging` 기본값 | `ON` (플러그인을 설치하면 바로 기록) | `OFF` |
 | `server_audit_events` 기본값 | `CONNECT` | 빈 값(모든 이벤트) |
 | incl/excl 목록이 겹칠 때 | `incl_users`가 우선한다는 결과는 같음. 다만 겹치는 사용자를 다른 목록에서 자동으로 지우거나 경고를 띄우지는 않음 | 자동으로 정리하고 경고를 띄움 |

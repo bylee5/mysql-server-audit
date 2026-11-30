@@ -1,7 +1,7 @@
-# server_audit plugin for MySQL Community Server 8.4 / 9.7.
+# server_audit plugin for MySQL Community Server 8.4 / 9.7 / 26.10.
 # Copy (or mount) this directory to <mysql-source>/plugin/server_audit.
 
-# SQL commands that only exist in some server versions (MySQL 9.x).
+# SQL commands that only exist in some server versions (MySQL 9.x and later).
 # scripts/build.sh does the same check for the unit tests.
 FILE(READ ${CMAKE_SOURCE_DIR}/include/my_sqlcommand.h SERVER_AUDIT_SQLCOMMAND_H)
 IF(SERVER_AUDIT_SQLCOMMAND_H MATCHES "SQLCOM_CREATE_LIBRARY")
