@@ -1,13 +1,13 @@
 # 성능 측정 보고서 (Phase 3)
 
-측정일: 2026-11-30. 대상 버전: server_audit 0.2.0 (0.1.0에 아래 "개선 사항" 두 가지를 반영).
+측정일: 2026-11-30. 대상 버전: server_audit 0.2.0 (0.1.0에 아래 "개선 사항" 두 가지를 반영). 별도 표시가 없으면 MySQL 8.4.7 결과이고, 9.7.4 결과는 ["MySQL 9.7.4"](#mysql-974) 절에 있습니다.
 
 ## 요약
 
 | 목표 (PLAN.md 1.2) | 결과 | 판정 |
 |---|---|---|
-| `CONNECT`만 기록할 때 TPS 저하 3% 이내 | read_write -0.6%, point_select -1.1% | 달성 |
-| `CONNECT,QUERY` 전체 기록 시 15% 이내 | read_write -5.9%, point_select -6.7~-11.3% | 달성 |
+| `CONNECT`만 기록할 때 TPS 저하 3% 이내 | 8.4.7: read_write -0.6%, point_select -1.1% / 9.7.4: read_write -1.2% | 달성 |
+| `CONNECT,QUERY` 전체 기록 시 15% 이내 | 8.4.7: read_write -5.9%, point_select -6.7~-11.3% / 9.7.4: -7.7%, -8.9% | 달성 |
 
 - 비동기 쓰기(ASYNC)의 부하는 MariaDB 방식(SYNC, 세션 스레드가 직접 파일에 씀)의 절반 이하입니다.
 - 버퍼가 가득 차면 ASYNC는 DML만 버리고 접속·DDL 기록은 모두 남깁니다(포화 검증 12/12 통과).
@@ -100,6 +100,19 @@
 - PERFORMANCE: 중요한 기록도 버립니다.
 - 세 전략 모두 잘린 줄이 없었고, 파일의 줄 수는 `Server_audit_events_written`과 일치했습니다(측정용 상태 조회 쿼리 5줄 차이).
 
+## MySQL 9.7.4
+
+같은 환경과 스크립트로 `MYSQL_VERSION=9.7.4` 빌드를 측정했습니다(ASYNC, 버퍼 8MB, 60초 × 3회).
+
+| 부하 | 미설치 | `CONNECT` | `CONNECT,QUERY` |
+|---|---|---|---|
+| oltp_read_write (TPS) | 3,639 | 3,595 (-1.2%) | 3,357 (**-7.7%**) |
+| oltp_point_select (TPS) | 118,105 | — | 107,641 (**-8.9%**) |
+
+- `oltp_point_select`는 다른 작업이 없는 상태에서 다시 잰 값입니다. 첫 측정 때는 같은 PC에서 다른 컨테이너 작업(RPM 빌드 테스트)이 CPU와 디스크를 쓰고 있었습니다. 그때는 미설치 TPS가 회차별로 91k~119k로 흔들렸고, `CONNECT`는 +0.8%, `CONNECT,QUERY`는 -10.9%였습니다. 또 한 회차에서 DML 기록 14만 건(2.5%)이 버려졌습니다. 감사 로그를 쓰는 디스크가 다른 작업 때문에 밀리면 ASYNC가 설계대로 DML 기록을 버린다는 것을 보여 주는 사례입니다. 다시 잰 3회(약 1,940만 이벤트, 초당 10.8만)에서는 유실이 없었습니다.
+- 버퍼 포화 검증 12/12 통과. 결과는 8.4.7과 같습니다. ASYNC는 DML 629만 건을 버리면서도 접속·DDL 기록 30/30/30/30을 모두 남겼습니다. ASYNC_NOLOSS는 유실 0건에 5.8k TPS, PERFORMANCE는 DDL 기록도 버렸습니다(CONNECT 5, DROP 1).
+- 결론: 9.7.4에서의 부하와 동작은 8.4.7과 같은 수준이고, 목표(3% / 15%) 안입니다.
+
 ## 운영 권장
 
 - **버퍼 크기**: 디스크가 정상이어도 ASYNC 측정 9회 중 1회에서 DML 기록 752건이 버려졌습니다(전체 548만 건 중 0.014%). 초당 9만 이벤트에 당시 기본 버퍼 1MB면 writer가 약 80ms만 밀려도 버퍼가 찹니다. 그래서 **기본값을 8MB로 올렸습니다**(같은 부하에서 약 0.6초를 버팀, 이중 버퍼라 메모리는 최대 16MB 사용). 8MB로 다시 측정한 결과 6회(약 2,660만 이벤트) 동안 유실이 없었고, TPS 저하는 1MB일 때와 같았습니다(read_write -5.9%, point_select -10.7%). 그 이상 부하가 걸리는 서버는 값을 더 키우고, 어느 경우든 `Server_audit_events_lost`를 모니터링하세요.
@@ -114,10 +127,11 @@
 ## 재현
 
 ```bash
+export MYSQL_VERSION=8.4.7           # 또는 9.7.4
 bash scripts/build.sh
 bash tests/perf/run.sh                # 전체 (약 1시간). DUR=10 ROUNDS=1 이면 빠른 확인
 bash tests/perf/saturation.sh         # 버퍼 포화 검증 (약 5분)
-# 결과: out/perf/results.csv, out/perf/results_summary.txt, out/perf/saturation.txt
+# 결과: out/perf/mysql-<버전>/results.csv, results_summary.txt, saturation.txt
 ```
 
 환경 변수: `DUR`(초), `ROUNDS`, `STRATEGIES`(`ASYNC SYNC`), `WORKLOADS`, `CONFIGS`(`none connect ddl_dcl query`), `CSV`.

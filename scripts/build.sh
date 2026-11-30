@@ -1,26 +1,40 @@
 #!/usr/bin/env bash
-# Build server_audit.so for MySQL 8.4.7 / Amazon Linux 2023 inside Docker,
-# and run the unit tests.
-# Output: out/server_audit.so
+# Build server_audit.so for one MySQL server version on Amazon Linux 2023
+# inside Docker, and run the unit tests.
+#
+#   bash scripts/build.sh                       # MySQL 8.4.7 (default)
+#   MYSQL_VERSION=9.7.4 bash scripts/build.sh   # MySQL 9.7.4
+#
+# Output: out/mysql-<version>/server_audit.so
+# The plugin must be built from the source of the exact server version it is
+# loaded into.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-IMAGE="${IMAGE:-server-audit-build:8.4.7}"
+MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"
+IMAGE="${IMAGE:-server-audit-build:$MYSQL_VERSION}"
+OUT="$ROOT/out/mysql-$MYSQL_VERSION"
 
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  docker build -f "$ROOT/docker/build.Dockerfile" -t "$IMAGE" "$ROOT/docker"
+  docker build --build-arg MYSQL_VERSION="$MYSQL_VERSION" \
+    -f "$ROOT/docker/build.Dockerfile" -t "$IMAGE" "$ROOT/docker"
 fi
 
-mkdir -p "$ROOT/out"
+mkdir -p "$OUT"
 
 # MSYS_NO_PATHCONV keeps Git Bash on Windows from rewriting the container paths.
 MSYS_NO_PATHCONV=1 docker run --rm \
   -v "$ROOT/src/server_audit:/src/mysql-server/plugin/server_audit:ro" \
   -v "$ROOT/tests:/tests:ro" \
-  -v "$ROOT/out:/out" \
+  -v "$OUT:/out" \
   "$IMAGE" bash -euo pipefail -c '
-    echo "== unit tests"
-    g++ -std=c++17 -O1 -g -Wall -Wextra -pthread \
+    echo "== unit tests (MySQL '"$MYSQL_VERSION"')"
+    # same version dependent defines as CMakeLists.txt
+    defs=""
+    h=/src/mysql-server/include/my_sqlcommand.h
+    grep -q SQLCOM_CREATE_LIBRARY $h && defs="$defs -DSERVER_AUDIT_HAVE_SQLCOM_LIBRARY"
+    grep -q SQLCOM_CREATE_MASKING_POLICY $h && defs="$defs -DSERVER_AUDIT_HAVE_SQLCOM_MASKING_POLICY"
+    g++ -std=c++17 -O1 -g -Wall -Wextra -pthread $defs \
         -I/src/mysql-server/plugin/server_audit -I/src/mysql-server/include \
         /tests/unit/test_main.cc \
         /src/mysql-server/plugin/server_audit/audit_format.cc \

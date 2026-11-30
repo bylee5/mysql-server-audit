@@ -23,11 +23,15 @@ namespace server_audit {
 /* ------------------------------------------------------------------ */
 
 /*
-  Same groups as MariaDB sql_command_to_cmdtype(), mapped to the MySQL 8.4
+  Same groups as MariaDB sql_command_to_cmdtype(), mapped to the MySQL
   SQLCOM_* names. Differences (documented in docs/COMPATIBILITY.md):
    - EVENT DDL is classified as QUERY_DDL.
    - ALTER USER, SET PASSWORD and SET DEFAULT ROLE are classified as
      QUERY_DCL.
+   - Commands that only exist in newer servers (MySQL 9.x), detected at
+     build time from my_sqlcommand.h (see CMakeLists.txt):
+     CREATE/ALTER/DROP LIBRARY -> QUERY_DDL,
+     CREATE/DROP MASKING POLICY -> QUERY_DCL.
 */
 unsigned long long sql_command_to_cmdtype(int sql_command) {
   switch (sql_command) {
@@ -54,6 +58,11 @@ unsigned long long sql_command_to_cmdtype(int sql_command) {
     case SQLCOM_DROP_EVENT:
     case SQLCOM_RENAME_TABLE:
     case SQLCOM_TRUNCATE:
+#ifdef SERVER_AUDIT_HAVE_SQLCOM_LIBRARY
+    case SQLCOM_CREATE_LIBRARY:
+    case SQLCOM_ALTER_LIBRARY:
+    case SQLCOM_DROP_LIBRARY:
+#endif
       return EV_QUERY_DDL;
 
     case SQLCOM_DO:
@@ -88,6 +97,10 @@ unsigned long long sql_command_to_cmdtype(int sql_command) {
     case SQLCOM_ALTER_USER:
     case SQLCOM_SET_PASSWORD:
     case SQLCOM_ALTER_USER_DEFAULT_ROLE:
+#ifdef SERVER_AUDIT_HAVE_SQLCOM_MASKING_POLICY
+    case SQLCOM_CREATE_MASKING_POLICY:
+    case SQLCOM_DROP_MASKING_POLICY:
+#endif
       return EV_QUERY_DCL;
 
     default:

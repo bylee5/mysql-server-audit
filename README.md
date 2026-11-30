@@ -1,11 +1,11 @@
-# server_audit for MySQL Community 8.4
+# server_audit for MySQL Community 8.4 / 9.7
 
-MySQL Community Server 8.4용 감사(audit) 로그 플러그인입니다.
+MySQL Community Server 8.4와 9.7용 감사(audit) 로그 플러그인입니다.
 로그 포맷과 시스템 변수는 **AWS RDS for MySQL의 감사 기능(`MARIADB_AUDIT_PLUGIN`)** 과 같습니다. 이 기능의 원본은 MariaDB `server_audit` 플러그인입니다.
 
-- 대상: MySQL Community **8.4.7** / Amazon Linux 2023 (x86_64)
+- 대상: MySQL Community **8.4.7**, **9.7.4** / Amazon Linux 2023 (x86_64). 소스는 하나이고, 서버 버전마다 따로 빌드합니다
 - 라이선스: GPLv2 ([LICENSE](LICENSE)). MySQL 플러그인은 서버와 링크되므로 GPLv2를 따른다
-- 현재 버전: 0.2.0
+- 현재 버전: 0.3.0
 - 진행 상황과 남은 작업: [PLAN.md](PLAN.md) 12장
 - RDS/MariaDB와 다른 점: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
 
@@ -27,17 +27,21 @@ MySQL Community Server 8.4용 감사(audit) 로그 플러그인입니다.
 Windows, Linux, macOS 어디서든 Docker만 있으면 됩니다. Windows에서는 Git Bash에서 실행합니다.
 
 ```bash
-bash scripts/build.sh          # 단위 테스트 + out/server_audit.so 생성
+bash scripts/build.sh                        # MySQL 8.4.7용 → out/mysql-8.4.7/server_audit.so
+MYSQL_VERSION=9.7.4 bash scripts/build.sh    # MySQL 9.7.4용 → out/mysql-9.7.4/server_audit.so
 ```
 
-- 처음 실행할 때는 Amazon Linux 2023 이미지에 MySQL 8.4.7 소스를 받아 configure합니다(수십 분 소요). 그 뒤로는 플러그인만 다시 컴파일합니다.
-- **플러그인은 서버와 같은 버전의 소스로 빌드해야 합니다.** 서버를 8.4.x로 올리면 `docker/build.Dockerfile`의 `MYSQL_VERSION`을 바꿔 다시 빌드하고 테스트하세요.
+- 버전마다 처음 실행할 때는 Amazon Linux 2023 이미지에 해당 MySQL 소스를 받아 configure합니다(수십 분 소요). 그 뒤로는 플러그인만 다시 컴파일합니다.
+- **플러그인은 서버와 같은 버전의 소스로 빌드해야 합니다.** 다른 버전의 `.so`를 서버에 넣지 마세요. 서버를 올리면 `MYSQL_VERSION`을 바꿔 다시 빌드하고 테스트하세요.
+- 서버 버전에만 있는 SQL 명령(9.x의 `LIBRARY`, `MASKING POLICY`)은 빌드할 때 소스의 `my_sqlcommand.h`를 보고 자동으로 분류에 넣습니다.
 
 ## 테스트
 
+아래 명령은 모두 `MYSQL_VERSION`(기본값 `8.4.7`)으로 대상 서버 버전을 고릅니다. 결과는 `out/<종류>/mysql-<버전>/`에 저장됩니다.
+
 ```bash
-bash scripts/build.sh                 # 단위 테스트 (95개)
-bash tests/integration/features.sh    # MySQL 8.4.7 컨테이너에서 기능 검증 (29개)
+bash scripts/build.sh                 # 단위 테스트 (8.4.7: 95개, 9.7.4: 102개)
+bash tests/integration/features.sh    # MySQL 컨테이너에서 기능 검증 (8.4.7: 29개, 9.7.4: 36개)
 bash tests/integration/run.sh         # MySQL vs MariaDB server_audit 출력 비교 → out/it/
 bash tests/perf/run.sh                # sysbench 성능 측정 (약 1시간) → out/perf/
 bash tests/perf/saturation.sh         # 버퍼 포화 시 전략별 동작 검증
@@ -49,8 +53,11 @@ bash tests/perf/saturation.sh         # 버퍼 포화 시 전략별 동작 검�
 
 1. 플러그인 파일 복사
 
+   서버 버전에 맞는 파일을 씁니다. 릴리스의 첨부 파일은 `server_audit-<플러그인 버전>-mysql<서버 버전>-al2023-x86_64.so` 형식이고, 설치할 때 `server_audit.so`로 이름을 바꿉니다.
+
    ```bash
-   sudo cp server_audit.so $(mysql -NBe 'select @@plugin_dir')/
+   mysql -NBe 'select @@version'    # 서버 버전 확인 (예: 9.7.4)
+   sudo cp server_audit-0.3.0-mysql9.7.4-al2023-x86_64.so $(mysql -NBe 'select @@plugin_dir')/server_audit.so
    sudo chmod 755 $(mysql -NBe 'select @@plugin_dir')/server_audit.so
    ```
 
@@ -169,10 +176,10 @@ src/server_audit/
   audit_format.{h,cc}    로그 포맷, 이스케이프, 비밀번호 마스킹, 명령 분류, 사용자 필터 (서버 의존성 없음)
   audit_log_writer.{h,cc} 버퍼, writer 스레드, 파일 로테이션 (서버 의존성 없음)
   CMakeLists.txt
-docker/build.Dockerfile  빌드 환경 (Amazon Linux 2023 + MySQL 8.4.7 소스)
+docker/build.Dockerfile  빌드 환경 (Amazon Linux 2023 + MySQL 소스, MYSQL_VERSION 인자)
 scripts/build.sh         빌드 + 단위 테스트
 tests/unit/              단위 테스트
-tests/integration/       MySQL 8.4.7 컨테이너 기능 검증, MariaDB 기준 비교
+tests/integration/       MySQL 컨테이너 기능 검증, MariaDB 기준 비교
 tests/perf/              sysbench 성능 측정, 버퍼 포화 검증
 docker/sysbench.Dockerfile  성능 측정용 sysbench 클라이언트 이미지
 ```

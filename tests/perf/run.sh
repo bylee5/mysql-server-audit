@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sysbench overhead measurement of server_audit on MySQL 8.4.7 (Docker).
+# sysbench overhead measurement of server_audit on MySQL (Docker; MYSQL_VERSION, default 8.4.7).
 #
 #   tests/perf/run.sh                 full run (DUR=60 ROUNDS=3, about 1 hour)
 #   DUR=10 ROUNDS=1 tests/perf/run.sh smoke run
@@ -18,7 +18,10 @@ set -uo pipefail
 export MSYS_NO_PATHCONV=1
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-OUT="$ROOT/out/perf"
+MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"   # server version to test
+SO="$ROOT/out/mysql-$MYSQL_VERSION/server_audit.so"
+[ -f "$SO" ] || { echo "run: MYSQL_VERSION=$MYSQL_VERSION bash scripts/build.sh"; exit 1; }
+OUT="$ROOT/out/perf/mysql-$MYSQL_VERSION"
 DUR=${DUR:-60}
 ROUNDS=${ROUNDS:-3}
 STRATEGIES=${STRATEGIES:-"ASYNC SYNC"}
@@ -28,7 +31,6 @@ NET=sa-perf
 SRV=sa-perf-mysql
 VOL=sa-perf-data
 mkdir -p "$OUT"
-[ -f "$ROOT/out/server_audit.so" ] || { echo "run scripts/build.sh first"; exit 1; }
 docker image inspect sa-sysbench >/dev/null 2>&1 ||
   docker build -t sa-sysbench -f "$ROOT/docker/sysbench.Dockerfile" "$ROOT/docker"
 
@@ -46,12 +48,12 @@ trap cleanup EXIT
 # Binary logging is off so that the tmpfs does not fill up.
 start_server() { # strategy
   cleanup
-  docker run --rm -v $VOL:/audit --entrypoint chown mysql:8.4.7 mysql:mysql /audit
+  docker run --rm -v $VOL:/audit --entrypoint chown mysql:$MYSQL_VERSION mysql:mysql /audit
   docker run -d --name $SRV --network $NET --cpus="$SERVER_CPUS" --memory=3g \
     --tmpfs /var/lib/mysql:rw,size=1500m,mode=0777 \
     -e MYSQL_ROOT_PASSWORD=root -v $VOL:/audit \
-    -v "$ROOT/out/server_audit.so:/usr/lib64/mysql/plugin/server_audit.so:ro" \
-    mysql:8.4.7 \
+    -v "$SO:/usr/lib64/mysql/plugin/server_audit.so:ro" \
+    mysql:$MYSQL_VERSION \
     --innodb-buffer-pool-size=1G --innodb-flush-log-at-trx-commit=2 \
     --disable-log-bin --max-connections=2000 \
     --plugin-load-add=server_audit.so \
@@ -60,7 +62,7 @@ start_server() { # strategy
     --loose-server-audit-file-rotate-size=200000000 \
     --loose-server-audit-file-rotations=2 >/dev/null
   local up=0
-  for _ in $(seq 1 90); do sql "SELECT 1" >/dev/null && { up=1; break; }; sleep 2; done
+  for _ in $(seq 1 200); do sql "SELECT 1" >/dev/null && { up=1; break; }; sleep 2; done
   [ $up = 1 ] || { docker logs $SRV | tail -20; exit 1; }
   echo "== prepare ($1)"
   sql "CREATE DATABASE sbtest; CREATE USER sb@'%' IDENTIFIED BY 'sb';

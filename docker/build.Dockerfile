@@ -1,5 +1,5 @@
 # Build environment for the server_audit plugin.
-# Amazon Linux 2023 + MySQL 8.4.7 source tree, configured once so that only the
+# Amazon Linux 2023 + MySQL source tree (MYSQL_VERSION), configured once so that only the
 # plugin target has to be compiled afterwards.
 FROM amazonlinux:2023
 
@@ -34,6 +34,8 @@ RUN cmake /src/mysql-server \
         -DWITH_NDB=OFF \
         -DWITH_NDBCLUSTER=OFF \
         -DWITH_EXAMPLE_STORAGE_ENGINE=OFF \
+        -DWITH_CURL=none \
+        -DWITH_AUTHENTICATION_WEBAUTHN=OFF \
     > /build/cmake.log 2>&1 \
     || (tail -50 /build/cmake.log; exit 1)
 

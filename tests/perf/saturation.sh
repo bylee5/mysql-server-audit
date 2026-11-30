@@ -16,7 +16,10 @@ set -uo pipefail
 export MSYS_NO_PATHCONV=1
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-OUT="$ROOT/out/perf"
+MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"   # server version to test
+SO="$ROOT/out/mysql-$MYSQL_VERSION/server_audit.so"
+[ -f "$SO" ] || { echo "run: MYSQL_VERSION=$MYSQL_VERSION bash scripts/build.sh"; exit 1; }
+OUT="$ROOT/out/perf/mysql-$MYSQL_VERSION"
 STRATEGIES=${*:-"ASYNC ASYNC_NOLOSS PERFORMANCE"}
 DUR=${DUR:-40}
 N_DDL=${N_DDL:-30}
@@ -39,14 +42,16 @@ run_one() { # strategy
   # data in tmpfs, see tests/perf/run.sh
   docker run -d --name $SRV --network $NET --memory=3g \
     --tmpfs /var/lib/mysql:rw,size=1500m,mode=0777 -e MYSQL_ROOT_PASSWORD=root \
-    -v "$ROOT/out/server_audit.so:/usr/lib64/mysql/plugin/server_audit.so:ro" \
-    mysql:8.4.7 --innodb-buffer-pool-size=1G --innodb-flush-log-at-trx-commit=2 \
+    -v "$SO:/usr/lib64/mysql/plugin/server_audit.so:ro" \
+    mysql:$MYSQL_VERSION --innodb-buffer-pool-size=1G --innodb-flush-log-at-trx-commit=2 \
     --disable-log-bin --plugin-load-add=server_audit.so \
     --loose-server-audit-write-strategy="$s" \
     --loose-server-audit-buffer-size=65536 \
     --loose-server-audit-file-rotations=0 \
     --loose-server-audit-events=CONNECT,QUERY >/dev/null
-  for _ in $(seq 1 90); do sql "SELECT 1" >/dev/null && break; sleep 2; done
+  local up=0
+  for _ in $(seq 1 200); do sql "SELECT 1" >/dev/null && { up=1; break; }; sleep 2; done
+  [ $up = 1 ] || { echo "  FAIL server did not start"; FAIL=$((FAIL+1)); return; }
   sql "SET GLOBAL server_audit_logging=OFF;
        CREATE DATABASE sbtest; CREATE USER sb@'%' IDENTIFIED BY 'sb'; GRANT ALL ON sbtest.* TO sb@'%';
        CREATE DATABASE sat; CREATE USER ddl@'%' IDENTIFIED BY 'ddl'; GRANT ALL ON sat.* TO ddl@'%'"

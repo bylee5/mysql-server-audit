@@ -110,6 +110,19 @@ static void test_classification() {
   EXPECT_EQ(sql_command_to_cmdtype(SQLCOM_ALTER_USER), (unsigned long long)EV_QUERY_DCL);
   EXPECT_EQ(sql_command_to_cmdtype(SQLCOM_SET_OPTION), (unsigned long long)EV_QUERY_ALL);
   EXPECT_EQ(sql_command_to_cmdtype(SQLCOM_END), (unsigned long long)EV_QUERY_ALL);
+#ifdef SERVER_AUDIT_HAVE_SQLCOM_LIBRARY  // MySQL 9.x
+  EXPECT_EQ(sql_command_to_cmdtype(SQLCOM_CREATE_LIBRARY), (unsigned long long)EV_QUERY_DDL);
+  EXPECT_EQ(sql_command_to_cmdtype(SQLCOM_ALTER_LIBRARY), (unsigned long long)EV_QUERY_DDL);
+  EXPECT_EQ(sql_command_to_cmdtype(SQLCOM_DROP_LIBRARY), (unsigned long long)EV_QUERY_DDL);
+  EXPECT_EQ(sql_command_to_cmdtype(SQLCOM_SHOW_CREATE_LIBRARY), (unsigned long long)EV_QUERY_ALL);
+  printf("  (MySQL 9.x LIBRARY commands checked)\n");
+#endif
+#ifdef SERVER_AUDIT_HAVE_SQLCOM_MASKING_POLICY  // MySQL 9.x
+  EXPECT_EQ(sql_command_to_cmdtype(SQLCOM_CREATE_MASKING_POLICY), (unsigned long long)EV_QUERY_DCL);
+  EXPECT_EQ(sql_command_to_cmdtype(SQLCOM_DROP_MASKING_POLICY), (unsigned long long)EV_QUERY_DCL);
+  EXPECT_EQ(sql_command_to_cmdtype(SQLCOM_SHOW_CREATE_MASKING_POLICY), (unsigned long long)EV_QUERY_ALL);
+  printf("  (MySQL 9.x MASKING POLICY commands checked)\n");
+#endif
 
   const auto sel = sql_command_to_cmdtype(SQLCOM_SELECT);
   const auto ins = sql_command_to_cmdtype(SQLCOM_INSERT);

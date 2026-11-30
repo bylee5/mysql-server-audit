@@ -1,7 +1,7 @@
 # MySQL Community 8.4 Audit Plugin 개발 계획
 
 > 문서 상태: v3 (결정 사항 반영, 개발 착수)
-> 대상 서버: MySQL Community Server **8.4.7** / **Amazon Linux 2023**
+> 대상 서버: MySQL Community Server **8.4.7**, **9.7.4** (2026-11-30 추가) / **Amazon Linux 2023**
 > 기준 모델: **AWS RDS for MySQL의 감사 기능 (`MARIADB_AUDIT_PLUGIN` 옵션)**
 > 플러그인 이름(가칭): `server_audit`
 
@@ -399,7 +399,8 @@ mysql-test/suite/server_audit/   # MTR 테스트 + RDS 골든 파일
 5. 이벤트 유실 허용 여부 (`ASYNC` vs `PERFORMANCE` 기본값) => 버퍼가 가득 찼을 때 DML 기록은 버림. 이벤트 중요도별 차등 처리
 6. 로그 수집 경로 (CloudWatch Logs / ELK / Splunk 등) 및 보관 기간 => CloudWatch Logs
 7. 규정 준수 요건 (개인정보보호법, ISMS-P, 전자금융감독규정 등) => 없음
-8. 배포 형태 (사내 전용 vs 오픈소스 공개 — GPLv2 의무 검토) => 사내 전용
+8. 배포 형태 (사내 전용 vs 오픈소스 공개 — GPLv2 의무 검토) => 사내 전용 → 2026-11-30 GitHub 공개 저장소로 변경 (bylee5/mysql-server-audit, v0.2.0부터)
+9. (2026-11-30 추가) MySQL 9.7 지원 => 진행. 같은 소스로 버전별 빌드. 9.x 전용 명령 분류: `LIBRARY` = DDL, `MASKING POLICY` = DCL
 
 ---
 
@@ -417,7 +418,14 @@ mysql-test/suite/server_audit/   # MTR 테스트 + RDS 골든 파일
   - 측정 중 개선: 사용자 필터 조회의 전역 락 제거, writer 묶음 쓰기(최대 10ms 지연)
   - 버퍼 포화 검증: ASYNC는 DML만 버리고 접속·DDL은 모두 기록 (12/12 통과)
   - 보고서: [docs/PERFORMANCE.md](docs/PERFORMANCE.md)
-- 테스트: 단위 테스트 95개, MySQL 8.4.7 컨테이너 기능 검증 29개 모두 통과, MariaDB 출력과 비교 완료
+- **MySQL 9.7.4 지원 (2026-11-30, v0.3.0)**
+  - 감사 플러그인 API(`plugin_audit.h`), `mysql_thd_attributes` 서비스는 8.4.7과 동일 → 코드 변경 없이 빌드됨
+  - 9.x 전용 명령 분류 추가: `CREATE/ALTER/DROP LIBRARY` = `QUERY_DDL`, `CREATE/DROP MASKING POLICY` = `QUERY_DCL` (빌드 시 `my_sqlcommand.h`로 자동 감지)
+  - 빌드 환경: 9.7은 curl, WebAuthn(libudev) 개발 라이브러리를 요구 → 플러그인과 무관하므로 `-DWITH_CURL=none -DWITH_AUTHENTICATION_WEBAUTHN=OFF`
+  - 빌드·테스트 스크립트에 `MYSQL_VERSION` 인자 추가, 결과물은 `out/mysql-<버전>/`
+- 테스트
+  - 8.4.7: 단위 95개, 기능 검증 29개 통과
+  - 9.7.4: 단위 102개, 기능 검증 36개(9.x 명령 7개 포함) 통과, MariaDB 비교에서 8.4.7과 출력 차이는 클라이언트 동작 1줄뿐
 - 문서: [README.md](README.md), [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) (MariaDB/RDS와의 차이)
 
 ### 남은 작업

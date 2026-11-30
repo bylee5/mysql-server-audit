@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Feature checks of server_audit on MySQL 8.4.7 (Docker).
+# Feature checks of server_audit on MySQL (Docker; MYSQL_VERSION, default 8.4.7).
 # Usage: tests/integration/features.sh   (after scripts/build.sh)
 set -uo pipefail
 export MSYS_NO_PATHCONV=1
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"   # server version to test
+SO="$ROOT/out/mysql-$MYSQL_VERSION/server_audit.so"
+[ -f "$SO" ] || { echo "run: MYSQL_VERSION=$MYSQL_VERSION bash scripts/build.sh"; exit 1; }
 C=sa-feat
 PASS=0
 FAIL=0
@@ -24,11 +27,17 @@ expect_count() { # file pattern expected description
 
 docker rm -f $C >/dev/null 2>&1
 docker run -d --name $C -e MYSQL_ROOT_PASSWORD=root \
-  -v "$ROOT/out/server_audit.so:/usr/lib64/mysql/plugin/server_audit.so:ro" \
-  mysql:8.4.7 --plugin-load-add=server_audit.so \
+  -v "$SO:/usr/lib64/mysql/plugin/server_audit.so:ro" \
+  mysql:$MYSQL_VERSION --plugin-load-add=server_audit.so \
   --loose-server-audit-events=CONNECT,QUERY >/dev/null
-for _ in $(seq 1 90); do sql "SELECT 1" >/dev/null && break; sleep 2; done
 trap 'docker rm -f $C >/dev/null 2>&1' EXIT
+wait_server() {
+  for _ in $(seq 1 200); do sql "SELECT 1" >/dev/null && return 0; sleep 3; done
+  echo "server did not start"; docker logs $C 2>&1 | tail -20; exit 1
+}
+wait_server
+sql "SELECT COUNT(*) FROM information_schema.plugins WHERE plugin_name='server_audit' AND plugin_status='ACTIVE'" | grep -q 1 ||
+  { echo "server_audit plugin is not active"; docker logs $C 2>&1 | grep -i audit; exit 1; }
 
 sql "CREATE DATABASE shop; CREATE TABLE shop.t (id INT PRIMARY KEY, v VARCHAR(100));
      CREATE USER app@'%' IDENTIFIED BY 'App#123'; GRANT ALL ON shop.* TO app@'%'"
@@ -98,6 +107,32 @@ expect_count st.log "'SELECT 1'" 1 "multi statement: 1st"
 expect_count st.log "'SELECT 2'" 1 "multi statement: 2nd"
 expect_count st.log "CALL no_such_proc().*,1305$" 1 "error code recorded"
 
+if [ "${MYSQL_VERSION%%.*}" -ge 9 ]; then
+  # LIBRARY -> QUERY_DDL, MASKING POLICY -> QUERY_DCL. Without the masking
+  # component (Community) masking policy statements fail after parsing; they
+  # are still classified and logged with their error code.
+  echo "== MySQL 9.x commands"
+  newlog v9.log
+  LIB="LANGUAGE JAVASCRIPT AS 'export function f(n) { return n; }'"
+  MP="(i) CASE WHEN CURRENT_USER_IN ('app') THEN i ELSE 'x' END"
+  sql "SET GLOBAL server_audit_events='QUERY_DDL'"
+  sql "CREATE LIBRARY shop.lib1 $LIB; ALTER LIBRARY shop.lib1 COMMENT 'c'; DROP LIBRARY shop.lib1"
+  sql "CREATE MASKING POLICY mp_in_ddl$MP"
+  sql "SET GLOBAL server_audit_events='QUERY_DCL'"
+  sql "CREATE MASKING POLICY mp_in_dcl$MP"
+  sql "DROP MASKING POLICY mp_in_dcl"
+  sql "CREATE LIBRARY shop.lib_in_dcl $LIB"
+  sql "SET GLOBAL server_audit_events='CONNECT,QUERY'"
+  expect_count v9.log "'CREATE LIBRARY shop.lib1 " 1 "QUERY_DDL: CREATE LIBRARY"
+  expect_count v9.log "'ALTER LIBRARY shop.lib1 " 1 "QUERY_DDL: ALTER LIBRARY"
+  expect_count v9.log "'DROP LIBRARY shop.lib1'" 1 "QUERY_DDL: DROP LIBRARY"
+  expect_count v9.log "mp_in_ddl" 0 "QUERY_DDL: no MASKING POLICY"
+  expect_count v9.log "'CREATE MASKING POLICY mp_in_dcl" 1 "QUERY_DCL: CREATE MASKING POLICY"
+  expect_count v9.log "'DROP MASKING POLICY mp_in_dcl'" 1 "QUERY_DCL: DROP MASKING POLICY"
+  expect_count v9.log "lib_in_dcl" 0 "QUERY_DCL: no LIBRARY"
+  logf v9.log | cut -d, -f7- | sed 's/^/     /'
+fi
+
 echo "== rotation"
 newlog rot.log
 sql "SET GLOBAL server_audit_file_rotate_now=ON"
@@ -142,7 +177,7 @@ expect_count server_audit.log "after reinstall" 1 "logs again after reinstall (d
 echo "== shutdown flushes buffer"
 sql "SELECT 'last before shutdown'"
 docker restart $C >/dev/null
-for _ in $(seq 1 60); do sql "SELECT 1" >/dev/null && break; sleep 2; done
+wait_server
 expect_count server_audit.log "last before shutdown" 1 "record written before shutdown"
 
 echo "== error log"
