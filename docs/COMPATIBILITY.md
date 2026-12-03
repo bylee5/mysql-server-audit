@@ -26,6 +26,8 @@ RDS도 MySQL 위에서 동작하므로 RDS에서도 같을 가능성이 높지�
 | 쿼리 텍스트 | MySQL 서버가 감사 플러그인에 넘겨 주는 텍스트를 그대로 사용한다. 비밀번호가 들어간 문장과 GRANT는 서버가 다시 작성한 형태로 기록된다. 예: ``GRANT ... ON `shop`.* ...`` | 클라이언트가 보낸 원문 |
 | `PREPARE s FROM '...'` | `PREPARE s FROM ...` (서버가 원문을 가림) | 원문 |
 | `EXECUTE s USING @a` | 실제로 실행된 문장(값이 채워진 형태). 예: `SELECT v FROM t WHERE id=1` | `EXECUTE` 문 |
+| 바이너리 프로토콜 (`COM_STMT_EXECUTE`, JDBC `useServerPrepStmts` 등) | 실행마다 값이 채워진 문장을 1건씩 기록. 서버가 값을 문자열 리터럴로 채움. 예: `SELECT v FROM t WHERE id = '1'`, NULL은 `NULL`, `COM_STMT_SEND_LONG_DATA` 값도 포함. 성공한 `COM_STMT_PREPARE`는 기록하지 않고, 실패한 것만 오류 코드와 함께 기록 | MariaDB와 직접 비교하지 않음 |
+| `COM_CHANGE_USER` | `CHANGEUSER` 레코드에 새 사용자와 새 DB를 기록하고, 연결 ID는 유지. 실패하면 오류 코드(예: 1045)를 기록하고, 연결이 끊긴 뒤의 `DISCONNECT`는 원래 사용자로 기록됨 | MariaDB와 직접 비교하지 않음 |
 | 인증 실패 후 | `FAILED_CONNECT`만 기록 (MySQL 서버가 연결 종료 이벤트를 보내지 않음) | `FAILED_CONNECT` 다음에 `DISCONNECT` |
 | `mysql` 8.4 클라이언트 접속 시 | 클라이언트가 자동으로 보내는 `select @@version_comment limit 1`, `select $$`(1064 오류)가 기록됨 | `mariadb` 클라이언트는 이런 문장을 보내지 않음 |
 

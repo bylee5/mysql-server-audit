@@ -426,17 +426,23 @@ mysql-test/suite/server_audit/   # MTR 테스트 + RDS 골든 파일
   - 빌드·테스트 스크립트에 `MYSQL_VERSION` 인자 추가, 결과물은 `out/mysql-<버전>/`
 - **MySQL 26.10.0 지원 (2026-11-30, v0.4.0)**
   - 감사 플러그인 API, `plugin.h`, 이벤트 전달 코드, `my_sqlcommand.h`가 9.7.4와 동일 → 코드·빌드 환경 변경 없이 빌드됨
+- **바이너리 프로토콜·`CHANGEUSER` 검증 (2026-12-03, v0.4.1)**
+  - 테스트 클라이언트 추가: `tests/client/audit_client.c` (libmysqlclient, 이미지 `sa-client`). `COM_STMT_PREPARE/EXECUTE/SEND_LONG_DATA`, `COM_CHANGE_USER` 전송
+  - `COM_STMT_EXECUTE`: 값이 채워진 문장으로 실행마다 1건 기록, 오류 코드·비밀번호 마스킹·이벤트 필터 정상
+  - 버그 수정: 실패한 `COM_STMT_PREPARE`(구문 오류, 권한 오류)가 기록되지 않았음. 서버가 STATUS 이벤트에 빈 쿼리를 넘기기 때문 → `GENERAL_ERROR` 이벤트의 문장 텍스트·명령 종류를 스레드별로 보관했다가 사용
+  - `CHANGEUSER`: 새 사용자·DB, 실패 시 오류 코드(1045), 연결 ID 유지, `excl_users` 적용 확인
 - 테스트
-  - 8.4.7: 단위 95개, 기능 검증 29개 통과
-  - 9.7.4: 단위 102개, 기능 검증 36개(9.x 명령 7개 포함) 통과, MariaDB 비교에서 8.4.7과 출력 차이는 클라이언트 동작 1줄뿐
-  - 26.10.0: 단위 102개, 기능 검증 36개 통과, MariaDB 비교 출력이 9.7.4와 동일
+  - 8.4.7: 단위 95개, 기능 검증 52개 통과
+  - 9.7.4: 단위 102개, 기능 검증 59개(9.x 명령 7개 포함) 통과, MariaDB 비교에서 8.4.7과 출력 차이는 클라이언트 동작 1줄뿐
+  - 26.10.0: 단위 102개, 기능 검증 59개 통과, MariaDB 비교 출력이 9.7.4와 동일
 - 문서: [README.md](README.md), [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) (MariaDB/RDS와의 차이)
 
 ### 남은 작업
 - [ ] EC2(AL2023)에서 성능 재측정 (이번 측정은 Docker Desktop, InnoDB 데이터는 tmpfs)
 - [x] `server_audit_buffer_size` 기본값 1MB → 8MB (2026-11-30 결정. 정상 디스크에서도 초당 9만 이벤트일 때 드물게 DML 기록이 버려졌음)
-- [ ] 바이너리 프로토콜 prepared statement(`COM_STMT_EXECUTE`) 기록 검증 (현재는 SQL `PREPARE/EXECUTE`만 검증)
-- [ ] `CHANGEUSER` 검증 (`mysql` CLI로 재현 불가 → 테스트 클라이언트 필요)
+- [x] 바이너리 프로토콜 prepared statement(`COM_STMT_EXECUTE`) 기록 검증 (2026-12-03, 실패한 `COM_STMT_PREPARE` 미기록 버그 수정)
+- [x] `CHANGEUSER` 검증 (2026-12-03, 테스트 클라이언트 `tests/client`)
+- [ ] 문법 오류로 서버가 비밀번호를 가리지 못한 문장(예: `CREATE USERR ... IDENTIFIED BY '...'`)은 평문이 기록됨 (text/binary 프로토콜 공통, 기존 동작)
 - [ ] Phase 4: ASAN/TSAN 빌드, 24시간 이상 부하, 디스크 풀 상황, Replication 환경
 - [ ] Phase 5: AL2023 실제 서버(MySQL 공식 el9 RPM)에 설치 검증, RPM 패키징, CloudWatch Agent 실연동
 - [ ] 2차: TABLE 이벤트, syslog 출력, PROXY_CONNECT

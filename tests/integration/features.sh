@@ -107,6 +107,89 @@ expect_count st.log "'SELECT 1'" 1 "multi statement: 1st"
 expect_count st.log "'SELECT 2'" 1 "multi statement: 2nd"
 expect_count st.log "CALL no_such_proc().*,1305$" 1 "error code recorded"
 
+# Binary protocol and COM_CHANGE_USER need a real client (tests/client).
+docker image inspect sa-client >/dev/null 2>&1 ||
+  docker build -q -t sa-client -f "$ROOT/docker/client.Dockerfile" "$ROOT/tests/client" >/dev/null
+client() { docker run --rm -i --network container:$C sa-client >/dev/null; }
+
+echo "== binary protocol (COM_STMT_PREPARE / COM_STMT_EXECUTE)"
+newlog ps.log
+client <<'EOF'
+connect app App#123 shop
+prepare INSERT INTO t (id, v) VALUES (?, ?)
+exec 101|it's
+exec 102|\N
+exec 101|dup
+prepare SELECT v FROM t WHERE id = ?
+exec 101
+exec 102
+prepare INSERT INTO t (id, v) VALUES (103, ?)
+longdata 0 long-data-value
+prepare SELEC bad
+prepare SELECT * FROM mysql.user
+prepare ALTER USER app@'%' IDENTIFIED BY 'Secret#PS1' BAD
+prepare CREATE USER ps1@'%' IDENTIFIED BY 'Secret#PS2'
+exec
+query SELECT 'after ps'
+EOF
+expect_count ps.log ",app,.*,QUERY,shop,'INSERT INTO t (id, v) VALUES (\\\\'101\\\\', \\\\'it\\\\\\\\\\\\'s\\\\')',0$" 1 "execute: params filled in and escaped"
+expect_count ps.log "VALUES (\\\\'102\\\\', NULL)',0$" 1 "execute: NULL param"
+expect_count ps.log "VALUES (\\\\'101\\\\', \\\\'dup\\\\')',1062$" 1 "execute: error code"
+expect_count ps.log "'SELECT v FROM t WHERE id = \\\\'10[12]\\\\'',0$" 2 "execute: one record per execution"
+expect_count ps.log "VALUES (103, \\\\'long-data-value\\\\')',0$" 1 "execute: COM_STMT_SEND_LONG_DATA value"
+expect_count ps.log "'INSERT INTO t (id, v) VALUES (?, ?)'" 0 "successful prepare not logged"
+expect_count ps.log "'SELEC bad',1064$" 1 "failed prepare (syntax) logged"
+expect_count ps.log "'SELECT \* FROM mysql.user',1142$" 1 "failed prepare (privilege) logged"
+expect_count ps.log "Secret#PS" 0 "no plain password (prepare / execute)"
+expect_count ps.log "ALTER USER .*IDENTIFIED BY \*\*\*\*\*',1064$" 1 "failed prepare: password masked"
+expect_count ps.log "CREATE USER .*IDENTIFIED BY \*\*\*\*\*',1227$" 1 "execute: password masked"
+expect_count ps.log "'SELECT \\\\'after ps\\\\'',0$" 1 "text protocol after prepared statements"
+
+newlog ps2.log
+sql "SET GLOBAL server_audit_events='QUERY_DML_NO_SELECT'"
+client <<'EOF'
+connect app App#123 shop
+prepare INSERT INTO t (id, v) VALUES (?, 'f')
+exec 110
+prepare SELECT v FROM t WHERE id = ?
+exec 110
+prepare INSERT INTO no_such_table_ps VALUES (1)
+prepare SELECT * FROM no_such_table_ps
+EOF
+sql "SET GLOBAL server_audit_events='CONNECT,QUERY'"
+expect_count ps2.log "VALUES (\\\\'110\\\\', \\\\'f\\\\')" 1 "QUERY_DML_NO_SELECT: executed INSERT logged"
+expect_count ps2.log "SELECT v FROM" 0 "QUERY_DML_NO_SELECT: executed SELECT skipped"
+expect_count ps2.log "'INSERT INTO no_such_table_ps VALUES (1)',1146$" 1 "QUERY_DML_NO_SELECT: failed INSERT prepare logged"
+expect_count ps2.log "SELECT \* FROM no_such_table_ps" 0 "QUERY_DML_NO_SELECT: failed SELECT prepare skipped"
+
+echo "== COM_CHANGE_USER"
+newlog cu.log
+client <<'EOF'
+connect root root
+change app App#123 shop
+query SELECT 'as app'
+change app wrong shop
+EOF
+client <<'EOF'
+connect root root
+change app App#123
+EOF
+sql "SET GLOBAL server_audit_excl_users='app'"
+client <<'EOF'
+connect root root
+change app App#123 shop
+query SELECT 'excluded after change'
+EOF
+sql "SET GLOBAL server_audit_excl_users=''"
+expect_count cu.log ",app,127.0.0.1,[0-9]*,0,CHANGEUSER,shop,,0$" 1 "CHANGEUSER: new user and database"
+expect_count cu.log ",app,.*,QUERY,shop,'SELECT \\\\'as app\\\\'',0$" 1 "queries after CHANGEUSER use the new user"
+expect_count cu.log ",app,127.0.0.1,[0-9]*,0,CHANGEUSER,,,1045$" 1 "failed CHANGEUSER: error code"
+expect_count cu.log ",app,127.0.0.1,[0-9]*,0,CHANGEUSER,,,0$" 1 "CHANGEUSER without database"
+expect_count cu.log ",app,.*,CHANGEUSER,shop,,0$" 1 "excl_users: CHANGEUSER to app skipped"
+expect_count cu.log "excluded after change" 0 "excl_users: queries after CHANGEUSER skipped"
+cu_id=$(logf cu.log | grep ",CHANGEUSER,shop,,0$" | cut -d, -f5)
+expect_count cu.log ",root,127.0.0.1,$cu_id,0,CONNECT," 1 "CHANGEUSER keeps the connection id"
+
 if [ "${MYSQL_VERSION%%.*}" -ge 9 ]; then
   # LIBRARY -> QUERY_DDL, MASKING POLICY -> QUERY_DCL. Without the masking
   # component (Community) masking policy statements fail after parsing; they

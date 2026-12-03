@@ -36,7 +36,7 @@
 #include "typelib.h"
 
 #define SERVER_AUDIT_VERSION 0x0004
-#define SERVER_AUDIT_VERSION_STR "0.4.0"
+#define SERVER_AUDIT_VERSION_STR "0.4.1"
 
 using server_audit::LogWriter;
 using server_audit::UserList;
@@ -463,16 +463,73 @@ void handle_connection(const mysql_event_connection *e,
   g_writer.write(line, false);
 }
 
+/*
+  Statement text of the last error raised in this thread.
+
+  For COM_STMT_PREPARE the STATUS event carries no usable statement: the
+  query is empty (or, for statements with passwords, only the rewritten text)
+  and thd_sql_command() describes the session, not the prepared statement.
+  The ERROR event raised while preparing still carries both, so they are
+  kept here until the STATUS event of the same command. Only errors pay for
+  this. Community Server runs each connection in its own thread, so a command
+  never moves to another thread between its ERROR and STATUS events.
+*/
+struct ErrorStash {
+  std::string query;
+  int sql_command = 0;
+  unsigned long thread_id = 0;
+  bool set = false;
+};
+
+ErrorStash &error_stash() {
+  thread_local ErrorStash stash;
+  return stash;
+}
+
+void handle_general_error(MYSQL_THD thd, const mysql_event_general *e) {
+  std::string_view query = sv(e->general_query);
+  if (query.empty()) return;
+  ErrorStash &stash = error_stash();
+  stash.query.assign(query.data(), query.size());
+  stash.sql_command = thd_sql_command(thd);
+  stash.thread_id = e->general_thread_id;
+  stash.set = true;
+}
+
 void handle_general(MYSQL_THD thd, const mysql_event_general *e,
                     unsigned long long events) {
+  if (e->event_subclass == MYSQL_AUDIT_GENERAL_ERROR) {
+    if (server_audit::query_class_enabled(events)) handle_general_error(thd, e);
+    return;
+  }
   if (e->event_subclass != MYSQL_AUDIT_GENERAL_STATUS) return;
+
+  /* Take the stashed error text (if any) and reset it for the next command. */
+  ErrorStash &stash = error_stash();
+  const bool have_stash = stash.set;
+  stash.set = false;
+
   if (!server_audit::query_class_enabled(events)) return;
   if (!is_logged_command(e)) return;
 
-  std::string_view query = sv(e->general_query);
-  if (query.empty()) return;
+  std::string_view query;
+  int sql_command;
+  if (e->general_error_code != 0 && sv(e->general_command) == "Prepare") {
+    /*
+      Failed COM_STMT_PREPARE: use the text and command seen by the ERROR
+      event. At STATUS time the session's own statement is restored, so
+      thd_sql_command() no longer describes the prepared statement (and the
+      query is either empty or the server's rewritten text).
+    */
+    if (!have_stash || stash.thread_id != e->general_thread_id) return;
+    query = stash.query;
+    sql_command = stash.sql_command;
+  } else {
+    query = sv(e->general_query);
+    if (query.empty()) return;
+    sql_command = thd_sql_command(thd);
+  }
 
-  const int sql_command = thd_sql_command(thd);
   const unsigned long long cmdtype =
       server_audit::sql_command_to_cmdtype(sql_command);
   if (!server_audit::query_selected(events, cmdtype)) return;
@@ -584,7 +641,8 @@ st_mysql_audit server_audit_descriptor = {
     nullptr, /* release_thd */
     audit_notify,
     {
-        static_cast<unsigned long>(MYSQL_AUDIT_GENERAL_STATUS), /* GENERAL */
+        static_cast<unsigned long>(MYSQL_AUDIT_GENERAL_ERROR |
+                                   MYSQL_AUDIT_GENERAL_STATUS), /* GENERAL */
         static_cast<unsigned long>(MYSQL_AUDIT_CONNECTION_CONNECT |
                                    MYSQL_AUDIT_CONNECTION_DISCONNECT |
                                    MYSQL_AUDIT_CONNECTION_CHANGE_USER),

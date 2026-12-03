@@ -5,7 +5,7 @@ MySQL Community Server 8.4, 9.7, 26.10용 감사(audit) 로그 플러그인입�
 
 - 대상: MySQL Community **8.4.7**, **9.7.4**, **26.10.0** / Amazon Linux 2023 (x86_64). 소스는 하나이고, 서버 버전마다 따로 빌드합니다
 - 라이선스: GPLv2 ([LICENSE](LICENSE)). MySQL 플러그인은 서버와 링크되므로 GPLv2를 따른다
-- 현재 버전: 0.4.0
+- 현재 버전: 0.4.1
 - 진행 상황과 남은 작업: [PLAN.md](PLAN.md) 12장
 - RDS/MariaDB와 다른 점: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
 
@@ -42,7 +42,7 @@ MYSQL_VERSION=26.10.0 bash scripts/build.sh   # MySQL 26.10.0용 → out/mysql-2
 
 ```bash
 bash scripts/build.sh                 # 단위 테스트 (8.4.7: 95개, 9.7.4·26.10.0: 102개)
-bash tests/integration/features.sh    # MySQL 컨테이너에서 기능 검증 (8.4.7: 29개, 9.7.4·26.10.0: 36개)
+bash tests/integration/features.sh    # MySQL 컨테이너에서 기능 검증 (8.4.7: 52개, 9.7.4·26.10.0: 59개)
 bash tests/integration/run.sh         # MySQL vs MariaDB server_audit 출력 비교 → out/it/
 bash tests/perf/run.sh                # sysbench 성능 측정 (약 1시간) → out/perf/
 bash tests/perf/saturation.sh         # 버퍼 포화 시 전략별 동작 검증
@@ -58,7 +58,7 @@ bash tests/perf/saturation.sh         # 버퍼 포화 시 전략별 동작 검�
 
    ```bash
    mysql -NBe 'select @@version'    # 서버 버전 확인 (예: 26.10.0)
-   sudo cp server_audit-0.4.0-mysql26.10.0-al2023-x86_64.so $(mysql -NBe 'select @@plugin_dir')/server_audit.so
+   sudo cp server_audit-0.4.1-mysql26.10.0-al2023-x86_64.so $(mysql -NBe 'select @@plugin_dir')/server_audit.so
    sudo chmod 755 $(mysql -NBe 'select @@plugin_dir')/server_audit.so
    ```
 
