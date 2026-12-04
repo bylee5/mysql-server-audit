@@ -47,12 +47,28 @@ RDS도 MySQL 위에서 동작하므로 RDS에서도 같을 가능성이 높지�
 |---|---|---|
 | `queryid` | 기록되는 쿼리마다 1씩 증가하는 플러그인 자체 카운터 (서버 재시작 시 다시 시작) | MySQL에서 동작할 때도 플러그인 자체 카운터를 쓰지만, 기록하지 않는 이벤트에서도 증가함 |
 | DCL 문장의 `database` 필드 | 세션의 현재 DB | `mysql`로 기록되는 경우가 있음 |
+| 비밀번호 마스킹 | 서버가 `<secret>`으로 바꿔 준 것은 `*****`로 바꿈. 서버가 바꾸지 못한 문장(구문 오류, 저장 프로그램 본문, 실패한 계정 문장)은 키워드 기반으로 가림: `PASSWORD`로 끝나는 단어 뒤(`=`/`(` 허용, `PASSWORD FOR <user> =` 포함), `IDENTIFIED [WITH <plugin>] BY/AS`, `REPLACE` 뒤의 따옴표 문자열을 `*****`로. 따옴표 문자열과 식별자 안의 키워드는 무시하고, `''`·`\'`로 이스케이프한 비밀번호도 끝까지 가림. 실패한 문장은 명령 종류와 관계없이 적용(예: `UPDATE t SET password='x'`가 실패하면 `password = *****`) | 정해진 명령에서만 키워드로 가림. `'it''s'`처럼 따옴표를 두 번 쓴 비밀번호는 뒷부분이 남음. 저장 프로그램 본문은 가리지 않음 |
 | 명령 분류 | MariaDB 분류에 더해, `CREATE/ALTER/DROP EVENT`는 `QUERY_DDL`, `ALTER USER`·`SET PASSWORD`·`SET DEFAULT ROLE`은 `QUERY_DCL`로 분류 | 위 문장들은 `QUERY`로만 기록됨 |
 | MySQL 9.x 이상(9.7, 26.10) 전용 명령 | `CREATE/ALTER/DROP LIBRARY`는 `QUERY_DDL`, `CREATE/DROP MASKING POLICY`는 `QUERY_DCL`. `SHOW CREATE ...`는 `QUERY`로만 기록 | 해당 명령 없음 |
 | `server_audit_logging` 기본값 | `ON` (플러그인을 설치하면 바로 기록) | `OFF` |
 | `server_audit_events` 기본값 | `CONNECT` | 빈 값(모든 이벤트) |
 | incl/excl 목록이 겹칠 때 | `incl_users`가 우선한다는 결과는 같음. 다만 겹치는 사용자를 다른 목록에서 자동으로 지우거나 경고를 띄우지는 않음 | 자동으로 정리하고 경고를 띄움 |
 | 시작 옵션 | `mysqld --initialize`에서는 플러그인이 적재되지 않으므로 `loose-` 접두어가 필요함 | — |
+
+### 운영 상황별 동작
+
+#### 로그 디스크가 가득 찼을 때 (`tests/integration/diskfull.sh`)
+- 서버는 쿼리를 계속 처리합니다. 모든 쓰기 전략(SYNC 포함)에서 쿼리가 멈추거나 실패하지 않습니다.
+- 쓰지 못한 이벤트는 버리고 `Server_audit_events_lost`에 더합니다. `Server_audit_writes_failed`가 늘고, `Server_audit_last_error`에 오류가 표시되며, `Server_audit_active`는 `OFF`가 됩니다. `ASYNC_NOLOSS`도 이때는 이벤트를 버립니다. 기다리면 서버 전체가 멈추기 때문입니다.
+- 쓰는 도중에 실패하면 이미 쓴 부분을 잘라 내므로, 파일에 잘린 줄이 남지 않습니다. 실제 파일 크기를 기준으로 자르므로 logrotate `copytruncate`로 파일이 비워진 뒤에도 안전합니다.
+- 공간이 생기면 따로 조치하지 않아도 다음 기록부터 다시 씁니다. 이때 `Server_audit_last_error`가 비워지고 `Server_audit_active`는 `ON`으로 돌아옵니다.
+- 오류 로그에는 실패 메시지를 최대 60초에 1번 남기고, 알린 실패가 회복되면 "works again" 메시지와 그동안 유실된 건수를 1번 남깁니다. 디스크가 거의 차서 쓰기가 성공과 실패를 오가도 분당 최대 2줄입니다.
+
+#### 복제 환경 (`tests/integration/replication.sh`)
+- source와 replica 모두에 설치해도 복제에 영향이 없습니다(GTID, 멀티스레드 applier, replica 재시작에서 확인).
+- source: 복제 사용자의 `CONNECT`와, replica가 접속할 때 보내는 `SELECT UNIX_TIMESTAMP()`, `SET @source_heartbeat_period = ...` 같은 문장이 `QUERY`로 기록됩니다. binlog 전송(`Binlog Dump GTID`)은 기록하지 않습니다.
+- replica: `CHANGE REPLICATION SOURCE TO ...`(비밀번호는 `*****`), `START/STOP REPLICA`와 replica에 직접 접속한 클라이언트의 문장이 기록됩니다. **복제로 적용된 변경은 replica에 기록되지 않습니다.** applier는 클라이언트 명령을 거치지 않아 감사 이벤트가 생기지 않기 때문입니다. 변경 기록은 변경을 실행한 source의 로그에서 확인하세요.
+- 플러그인 설정(`SET GLOBAL server_audit_*`)은 복제되지 않으므로 서버마다 설정합니다.
 
 ### 미구현 (2차 후보)
 - `TABLE` 이벤트(`READ`/`WRITE`/`CREATE`/`DROP`/`ALTER`/`RENAME`). 값은 받아들이지만 아무것도 기록하지 않음

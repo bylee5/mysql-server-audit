@@ -89,10 +89,7 @@ bool LogWriter::write(std::string_view lines, bool droppable) {
 
   auto write_direct = [&] {
     std::lock_guard<std::mutex> fl(file_mutex_);
-    const uint64_t failed_before = writes_failed_.load();
-    write_data_locked(lines);
-    if (writes_failed_.load() == failed_before)
-      events_written_.fetch_add(count_lines(lines));
+    events_written_.fetch_add(write_data_locked(lines));
     return true;
   };
 
@@ -159,7 +156,6 @@ void LogWriter::writer_loop() {
     });
 
     back.swap(front_);
-    const uint64_t events = front_events_;
     front_events_ = 0;
     writing_ = true;
     lk.unlock();
@@ -167,10 +163,7 @@ void LogWriter::writer_loop() {
 
     {
       std::lock_guard<std::mutex> fl(file_mutex_);
-      const uint64_t failed_before = writes_failed_.load();
-      write_data_locked(back);
-      if (writes_failed_.load() == failed_before)
-        events_written_.fetch_add(events);
+      events_written_.fetch_add(write_data_locked(back));
     }
     back.clear();
     lk.lock();
@@ -299,25 +292,42 @@ void LogWriter::rotate_locked() {
   }
 }
 
+/*
+  Writes all of [p, p + len) or nothing: when a write fails part way (e.g.
+  the disk filled up), the part already written is truncated away so the
+  file never ends with a partial line.
+*/
 bool LogWriter::write_all_locked(const char *p, size_t len) {
   if (fd_ < 0) {
     if (!running_.load()) return false;
     std::string err;
     if (!open_file_locked(&err)) return false;
   }
+  uint64_t written = 0; /* by this call */
   while (len > 0) {
     ssize_t n = ::write(fd_, p, len);
     if (n < 0) {
       if (errno == EINTR) continue;
+      const int write_errno = errno;
+      if (written > 0) {
+        /* Cut what this call wrote, measured from the real end of the file
+           (size_ may be stale, e.g. after logrotate copytruncate). */
+        struct stat st;
+        if (fstat(fd_, &st) == 0 &&
+            static_cast<uint64_t>(st.st_size) >= written &&
+            ::ftruncate(fd_, st.st_size - static_cast<off_t>(written)) == 0)
+          size_ = static_cast<uint64_t>(st.st_size) - written;
+      }
       set_error_locked(std::string("Write to '") + path_ + "' failed: " +
-                           std::strerror(errno),
-                       true);
+                           std::strerror(write_errno),
+                       false);
       active_ = false;
       return false;
     }
     p += n;
     len -= static_cast<size_t>(n);
     size_ += static_cast<uint64_t>(n);
+    written += static_cast<uint64_t>(n);
   }
   active_ = true;
   return true;
@@ -328,7 +338,8 @@ bool LogWriter::write_all_locked(const char *p, size_t len) {
   when the file reached rotate_size it is rotated first, so a file can
   exceed the limit by at most one line.
 */
-void LogWriter::write_data_locked(std::string_view data) {
+uint64_t LogWriter::write_data_locked(std::string_view data) {
+  uint64_t written = 0;
   size_t off = 0;
   while (off < data.size()) {
     size_t end = data.size();
@@ -343,15 +354,76 @@ void LogWriter::write_data_locked(std::string_view data) {
     }
     if (!write_all_locked(data.data() + off, end - off)) {
       writes_failed_.fetch_add(1);
-      return;
+      write_failed_locked(count_lines(data.substr(off)));
+      return written;
     }
+    written += count_lines(data.substr(off, end - off));
     off = end;
   }
+  write_succeeded_locked();
+  return written;
 }
 
 void LogWriter::set_error_locked(const std::string &msg, bool report) {
   last_error_ = msg;
   if (report && reporter_) reporter_(2, msg.c_str());
+}
+
+static int64_t steady_seconds() {
+  return std::chrono::duration_cast<std::chrono::seconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+/* Counts the lost lines and reports without flooding the error log. */
+void LogWriter::write_failed_locked(uint64_t lines_lost) {
+  events_lost_.fetch_add(lines_lost);
+  lost_since_report_ += lines_lost;
+  lost_while_failing_ += lines_lost;
+  const int64_t now = steady_seconds();
+  const bool interval_passed = failure_reported_at_ == 0 ||
+                               now - failure_reported_at_ >= kFailureReportInterval;
+  const bool new_failure = !failing_;
+  failing_ = true;
+  if (!interval_passed) return;
+
+  if (reporter_) {
+    std::string msg = last_error_;
+    if (new_failure && lost_since_report_ == lines_lost) {
+      msg += ". Audit events are lost until the file can be written again "
+             "(see Server_audit_events_lost).";
+    } else {
+      char counts[160];
+      snprintf(counts, sizeof(counts),
+               " (writes keep failing, %llu events lost since the last "
+               "message).",
+               static_cast<unsigned long long>(lost_since_report_));
+      msg += counts;
+    }
+    reporter_(2, msg.c_str());
+  }
+  failure_reported_at_ = now;
+  failure_reported_ = true;
+  lost_since_report_ = 0;
+}
+
+void LogWriter::write_succeeded_locked() {
+  if (!failing_) return;
+  failing_ = false;
+  last_error_.clear();
+  if (!failure_reported_) return; /* reported with the next failure */
+  failure_reported_ = false;
+  if (reporter_) {
+    char msg[256];
+    snprintf(msg, sizeof(msg),
+             "Writing to '%s' works again; %llu events were lost while it "
+             "failed.",
+             path_.c_str(),
+             static_cast<unsigned long long>(lost_while_failing_));
+    reporter_(1, msg);
+  }
+  lost_while_failing_ = 0;
+  lost_since_report_ = 0;
 }
 
 /* At most one warning per second about dropped events. */

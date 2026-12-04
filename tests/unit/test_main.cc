@@ -1,11 +1,14 @@
 // Unit tests for server_audit (no mysqld needed).
 // Build: see scripts/run-unit-tests.sh
 #include <dirent.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstdio>
+#include <csignal>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -47,10 +50,16 @@ static std::string esc(std::string_view s, size_t limit = 0) {
   return out;
 }
 
-static std::string obj(int cmd, std::string_view q, unsigned limit = 1024) {
+static std::string obj(int cmd, std::string_view q, unsigned limit = 1024,
+                       int error_code = 0) {
   std::string out;
-  append_query_object(out, cmd, q, limit);
+  append_query_object(out, cmd, q, limit, error_code);
   return out;
+}
+
+/* failed statement (e.g. parse error 1064) */
+static std::string failed(int cmd, std::string_view q, unsigned limit = 1024) {
+  return obj(cmd, q, limit, 1064);
 }
 
 static void test_escape() {
@@ -84,7 +93,7 @@ static void test_query_object() {
   EXPECT_EQ(obj(SQLCOM_SELECT, "select '<secret>'"),
             std::string("select \\'<secret>\\'"));
 
-  // fallback: MariaDB keyword masking
+  // fallback: keyword masking
   EXPECT_EQ(obj(SQLCOM_GRANT,
                 "GRANT ALL ON *.* TO 'u'@'%' IDENTIFIED BY 'pw'"),
             std::string("GRANT ALL ON *.* TO \\'u\\'@\\'%\\' IDENTIFIED BY "
@@ -94,10 +103,77 @@ static void test_query_object() {
             std::string("create user u identified   by ***** "));
   EXPECT_EQ(obj(SQLCOM_SET_OPTION, "SET PASSWORD = PASSWORD('x')"),
             std::string("SET PASSWORD = PASSWORD(*****)"));
+  // doubled quotes and backslash escapes stay inside the masked literal
   EXPECT_EQ(obj(SQLCOM_CREATE_USER,
                 "CREATE USER 'a'@'%' IDENTIFIED BY 'it''s\\'x' COMMENT 'c'"),
-            std::string("CREATE USER \\'a\\'@\\'%\\' IDENTIFIED BY *****"
-                        "\\'s\\\\\\'x\\' COMMENT \\'c\\'"));
+            std::string("CREATE USER \\'a\\'@\\'%\\' IDENTIFIED BY ***** "
+                        "COMMENT \\'c\\'"));
+  EXPECT_EQ(obj(SQLCOM_ALTER_USER,
+                "ALTER USER u IDENTIFIED WITH 'caching_sha2_password' BY 'pw' "
+                "REPLACE 'old'"),
+            std::string("ALTER USER u IDENTIFIED WITH \\'caching_sha2_password"
+                        "\\' BY ***** REPLACE *****"));
+  EXPECT_EQ(obj(SQLCOM_ALTER_USER,
+                "ALTER USER u IDENTIFIED WITH caching_sha2_password AS '$A$x'"),
+            std::string("ALTER USER u IDENTIFIED WITH caching_sha2_password "
+                        "AS *****"));
+  EXPECT_EQ(obj(SQLCOM_SET_PASSWORD, "SET PASSWORD FOR 'u'@'%' = 'pw'"),
+            std::string("SET PASSWORD FOR \\'u\\'@\\'%\\' = *****"));
+  EXPECT_EQ(obj(SQLCOM_CHANGE_REPLICATION_SOURCE,
+                "CHANGE REPLICATION SOURCE TO SOURCE_USER='r', "
+                "SOURCE_PASSWORD = 'pw'"),
+            std::string("CHANGE REPLICATION SOURCE TO SOURCE_USER=\\'r\\', "
+                        "SOURCE_PASSWORD = *****"));
+  EXPECT_EQ(obj(SQLCOM_CREATE_SERVER,
+                "CREATE SERVER s OPTIONS (USER 'u', PASSWORD 'pw')"),
+            std::string("CREATE SERVER s OPTIONS (USER \\'u\\', PASSWORD "
+                        "*****)"));
+  EXPECT_EQ(obj(SQLCOM_REPLICA_START,
+                "START REPLICA USER = 'r' PASSWORD = <secret>"),
+            std::string("START REPLICA USER = \\'r\\' PASSWORD = *****"));
+  // RANDOM PASSWORD has no literal
+  EXPECT_EQ(obj(SQLCOM_CREATE_USER, "CREATE USER u IDENTIFIED BY RANDOM PASSWORD"),
+            std::string("CREATE USER u IDENTIFIED BY RANDOM PASSWORD"));
+  // keywords inside literals and quoted identifiers are not keywords
+  EXPECT_EQ(obj(SQLCOM_SET_OPTION, "SET @a = 'PASSWORD', @b = 'x'"),
+            std::string("SET @a = \\'PASSWORD\\', @b = \\'x\\'"));
+  EXPECT_EQ(obj(SQLCOM_SET_OPTION, "SET @`password` = 'x'"),
+            std::string("SET @`password` = \\'x\\'"));
+  // the output limit is kept when masking
+  EXPECT_EQ(obj(SQLCOM_GRANT, "GRANT X IDENTIFIED BY 'pw'", 0),
+            std::string("GRANT X IDENTIFIED BY *****"));
+  EXPECT_EQ(obj(SQLCOM_GRANT, "GRANT X IDENTIFIED BY 'pw'", 24),
+            std::string("GRANT X IDENTIFIED BY "));
+  // a literal cut by query_log_limit is still masked
+  EXPECT_EQ(obj(SQLCOM_GRANT, "GRANT X IDENTIFIED BY 'secretpw'", 27),
+            std::string("GRANT X IDENTIFIED BY *****"));
+
+  // stored program bodies are never rewritten by the server
+  EXPECT_EQ(obj(SQLCOM_CREATE_PROCEDURE,
+                "CREATE PROCEDURE p() CREATE USER a IDENTIFIED BY 'pw'"),
+            std::string("CREATE PROCEDURE p() CREATE USER a IDENTIFIED BY "
+                        "*****"));
+  EXPECT_EQ(obj(SQLCOM_CREATE_EVENT,
+                "CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO "
+                "ALTER USER a IDENTIFIED BY 'pw'"),
+            std::string("CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO "
+                        "ALTER USER a IDENTIFIED BY *****"));
+  EXPECT_EQ(obj(SQLCOM_CREATE_PROCEDURE,
+                "CREATE PROCEDURE p() SELECT 'IDENTIFIED BY x'"),
+            std::string("CREATE PROCEDURE p() SELECT \\'IDENTIFIED BY x\\'"));
+
+  // failed statements (not parsed, so not rewritten by the server)
+  EXPECT_EQ(failed(SQLCOM_END, "CREATE USERR u IDENTIFIED BY 'pw'"),
+            std::string("CREATE USERR u IDENTIFIED BY *****"));
+  EXPECT_EQ(failed(SQLCOM_END, "SET PASSWORD FOR u = 'pw' X"),
+            std::string("SET PASSWORD FOR u = ***** X"));
+  EXPECT_EQ(failed(SQLCOM_SELECT, "SELECT 'pw' FROM x WHERE"),
+            std::string("SELECT \\'pw\\' FROM x WHERE"));
+  // successful ordinary statements are not touched
+  EXPECT_EQ(obj(SQLCOM_UPDATE, "UPDATE t SET password = 'x'"),
+            std::string("UPDATE t SET password = \\'x\\'"));
+  EXPECT_EQ(failed(SQLCOM_UPDATE, "UPDATE t SET password = 'x'"),
+            std::string("UPDATE t SET password = *****"));
 }
 
 static void test_classification() {
@@ -321,6 +397,114 @@ static void test_writer_unwritable() {
   EXPECT_FALSE(w.write("x\n", false));  // not running
 }
 
+static int g_reports[3];
+static std::string g_last_report;
+static void count_report(int level, const char *msg) {
+  ++g_reports[level];
+  g_last_report = msg;
+}
+
+/* /dev/full fails every write with ENOSPC, like a full disk. */
+static void test_writer_disk_full(WriteStrategy strategy) {
+  WriterConfig cfg;
+  cfg.path = "/dev/full";
+  cfg.strategy = strategy;
+  cfg.rotations = 0;
+  LogWriter w;
+  memset(g_reports, 0, sizeof(g_reports));
+  w.set_error_reporter(count_report);
+  std::string err;
+  EXPECT_TRUE(w.start(cfg, &err));
+  const uint64_t lost0 = w.events_lost();
+  for (int i = 0; i < 50; i++) {
+    w.write("a\nb\n", false);
+    w.write("c\n", true);
+  }
+  w.rotate_now();  // rotations = 0: only drains the buffer
+  EXPECT_EQ(w.events_lost() - lost0, uint64_t{150});
+  EXPECT_TRUE(w.writes_failed() >= 1);
+  EXPECT_TRUE(w.last_error().find("No space left") != std::string::npos);
+  EXPECT_EQ(g_reports[2], 1);  // one error message, not one per write
+  EXPECT_FALSE(w.active());
+
+  // space is back: logging resumes, the error is cleared and reported once
+  const std::string path = "/tmp/sa_unit_full.log";
+  unlink(path.c_str());
+  EXPECT_TRUE(w.reopen(path, &err));
+  w.write("d\n", false);
+  w.stop();
+  EXPECT_EQ(read_file(path), std::string("d\n"));
+  EXPECT_TRUE(w.last_error().empty());
+  EXPECT_EQ(g_reports[1], 1);
+  EXPECT_TRUE(g_last_report.find("150 events were lost") != std::string::npos);
+  unlink(path.c_str());
+}
+
+/* A write that fails part way (RLIMIT_FSIZE makes write() stop at the limit
+   and then fail with EFBIG) leaves no partial line, also when the file was
+   truncated behind the writer's back (logrotate copytruncate). */
+static void test_writer_partial_write() {
+  const std::string path = "/tmp/sa_unit_partial.log";
+  unlink(path.c_str());
+  WriterConfig cfg;
+  cfg.path = path;
+  cfg.strategy = WriteStrategy::SYNC;
+  cfg.rotations = 0;
+  LogWriter w;
+  std::string err;
+  EXPECT_TRUE(w.start(cfg, &err));
+  EXPECT_TRUE(w.write("line-1\n", false));
+
+  signal(SIGXFSZ, SIG_IGN);
+  struct rlimit old_limit, limit;
+  getrlimit(RLIMIT_FSIZE, &old_limit);
+  limit = old_limit;
+  limit.rlim_cur = 20;  // 7 bytes used: room for 13 more
+  setrlimit(RLIMIT_FSIZE, &limit);
+  const uint64_t lost0 = w.events_lost();
+  w.write("line-2-is-too-long\nline-3\n", false);
+  EXPECT_EQ(read_file(path), std::string("line-1\n"));
+  EXPECT_EQ(w.events_lost() - lost0, uint64_t{2});
+
+  // copytruncate: the file is emptied, the writer's size is now stale
+  EXPECT_EQ(truncate(path.c_str(), 0), 0);
+  w.write("0123456789-0123456789-too-long\n", false);  // fails part way
+  EXPECT_EQ(read_file(path), std::string(""));       // no NUL padding
+
+  setrlimit(RLIMIT_FSIZE, &old_limit);
+  EXPECT_TRUE(w.write("line-4\n", false));
+  w.stop();
+  EXPECT_EQ(read_file(path), std::string("line-4\n"));
+  unlink(path.c_str());
+}
+
+/* An almost full disk alternates between failing and working writes: the
+   error log must not get a message pair per alternation. */
+static void test_writer_disk_flapping() {
+  WriterConfig cfg;
+  cfg.path = "/dev/full";
+  cfg.strategy = WriteStrategy::SYNC;
+  cfg.rotations = 0;
+  LogWriter w;
+  memset(g_reports, 0, sizeof(g_reports));
+  w.set_error_reporter(count_report);
+  std::string err;
+  const std::string path = "/tmp/sa_unit_flap.log";
+  unlink(path.c_str());
+  EXPECT_TRUE(w.start(cfg, &err));
+  for (int i = 0; i < 20; i++) {
+    w.reopen("/dev/full", &err);
+    w.write("x\n", false);  // fails
+    w.reopen(path, &err);
+    w.write("y\n", false);  // works
+  }
+  w.stop();
+  EXPECT_EQ(g_reports[2], 1);  // first failure only
+  EXPECT_EQ(g_reports[1], 1);  // recovery after the reported failure
+  EXPECT_TRUE(w.last_error().empty());
+  unlink(path.c_str());
+}
+
 int main() {
   setenv("TZ", "UTC", 1);
   tzset();
@@ -334,6 +518,10 @@ int main() {
   test_writer_rotate_now_and_reopen();
   test_writer_flush_and_concurrency();
   test_writer_unwritable();
+  test_writer_disk_full(WriteStrategy::ASYNC);
+  test_writer_disk_full(WriteStrategy::SYNC);
+  test_writer_disk_flapping();
+  test_writer_partial_write();
   printf("%d passed, %d failed\n", g_passed, g_failed);
   return g_failed ? 1 : 0;
 }

@@ -265,77 +265,149 @@ void append_escaped(std::string &out, std::string_view str, size_t out_limit) {
     if (!put_escaped(out, c, base, out_limit)) break;
 }
 
-static bool starts_with_ci(std::string_view s, size_t pos,
-                           std::string_view word) {
-  if (word.empty() || pos + word.size() > s.size()) return false;
-  return strncasecmp(s.data() + pos, word.data(), word.size()) == 0;
+/*
+  Keyword based credential masking for statements the server did not rewrite:
+  statements that failed to parse, stored program bodies, failed account
+  statements. Every quoted literal that follows one of these is replaced by
+  "*****" (quotes included):
+
+    <word ending in PASSWORD> [=|(] 'x'     PASSWORD, SOURCE_PASSWORD, ...
+    <word ending in PASSWORD> FOR <user> = 'x'
+    IDENTIFIED [WITH <plugin>] BY|AS 'x'
+    REPLACE 'x'
+
+  Keywords inside quoted literals or quoted identifiers are ignored. Doubled
+  quotes ('it''s') and backslash escapes inside a literal are honoured, so no
+  part of a masked literal is written.
+*/
+namespace {
+
+inline bool is_quote(char c) { return c == '\'' || c == '"' || c == '`'; }
+inline bool is_string_quote(char c) { return c == '\'' || c == '"'; }
+
+inline bool is_word_char(char c) {
+  const unsigned char u = static_cast<unsigned char>(c);
+  return (u >= '0' && u <= '9') || (u >= 'a' && u <= 'z') ||
+         (u >= 'A' && u <= 'Z') || u == '_' || u == '$' || u >= 0x80;
 }
 
-void append_escaped_hide_passwords(std::string &out, std::string_view str,
-                                   size_t out_limit, std::string_view word1,
-                                   std::string_view word2,
-                                   std::string_view word0, char chr0) {
-  const size_t base = out.size();
-  const size_t n = str.size();
-  size_t pos = 0;
+size_t skip_spaces(std::string_view s, size_t p) {
+  while (p < s.size() && is_space(s[p])) ++p;
+  return p;
+}
 
-  while (pos < n) {
-    const size_t len = n - pos;
-    bool word1_found = !word1.empty() && len > word1.size() + 1 &&
-                       starts_with_ci(str, pos, word1);
-    bool word0_found = !word0.empty() && len > word0.size() + 1 &&
-                       starts_with_ci(str, pos, word0);
-    if (word1_found || word0_found) {
-      size_t next = pos;
-      bool matched = true;
+size_t word_end(std::string_view s, size_t p) {
+  while (p < s.size() && is_word_char(s[p])) ++p;
+  return p;
+}
 
-      if (word0_found) {
-        next = pos + word0.size();
-        if (chr0) {
-          while (next < n && is_space(str[next])) ++next;
-          if (next >= n || str[next] != chr0)
-            matched = false;
-          else
-            ++next;
-        }
-      } else {
-        next = pos + word1.size();
-        if (!word2.empty()) {
-          while (next < n && is_space(str[next])) ++next;
-          if (!starts_with_ci(str, next, word2))
-            matched = false;
-          else
-            next += word2.size();
-        }
-      }
-
-      if (matched) {
-        while (next < n && str[next] != '\'' && str[next] != '"') ++next;
-
-        const size_t d_len = next - pos;
-        if (out_limit && (out.size() - base) + d_len + 5 > out_limit) break;
-
-        for (size_t c = pos; c < next; ++c)
-          out.push_back(is_space(str[c]) ? ' ' : str[c]);
-
-        if (next < n) {
-          const char b_char = str[next++];
-          out.append("*****");
-          while (next < n) {
-            if (str[next] == b_char) {
-              ++next;
-              break;
-            }
-            if (str[next] == '\\' && next + 1 < n) ++next;
-            ++next;
-          }
-        }
-        pos = next;
+/* p is at the opening quote; returns the position after the closing one. */
+size_t literal_end(std::string_view s, size_t p) {
+  const char q = s[p++];
+  while (p < s.size()) {
+    if (s[p] == '\\' && q != '`' && p + 1 < s.size()) {
+      p += 2;
+      continue;
+    }
+    if (s[p] == q) {
+      if (p + 1 < s.size() && s[p + 1] == q) {
+        p += 2;
         continue;
       }
+      return p + 1;
     }
+    ++p;
+  }
+  return s.size();
+}
 
-    if (!put_escaped(out, str[pos], base, out_limit)) break;
+bool word_is(std::string_view s, size_t b, size_t e, std::string_view w) {
+  return e - b == w.size() && strncasecmp(s.data() + b, w.data(), w.size()) == 0;
+}
+
+/* Start of the literal to mask after the keyword [b, e), or npos. */
+size_t credential_literal(std::string_view s, size_t b, size_t e) {
+  constexpr size_t npos = std::string_view::npos;
+  constexpr std::string_view kPassword = "PASSWORD";
+  const size_t n = s.size();
+
+  if (e - b >= kPassword.size() &&
+      strncasecmp(s.data() + e - kPassword.size(), kPassword.data(),
+                  kPassword.size()) == 0) {
+    size_t p = skip_spaces(s, e);
+    if (p < n && (s[p] == '=' || s[p] == '(')) p = skip_spaces(s, p + 1);
+    if (p < n && is_string_quote(s[p])) return p;
+    /* SET PASSWORD FOR <user> = 'x' */
+    const size_t we = word_end(s, p);
+    if (!word_is(s, p, we, "FOR")) return npos;
+    for (p = we; p < n && s[p] != '=' && s[p] != ';';)
+      p = is_quote(s[p]) ? literal_end(s, p) : p + 1;
+    if (p >= n || s[p] != '=') return npos;
+    p = skip_spaces(s, p + 1);
+    return (p < n && is_string_quote(s[p])) ? p : npos;
+  }
+
+  if (word_is(s, b, e, "IDENTIFIED")) {
+    size_t p = skip_spaces(s, e);
+    size_t we = word_end(s, p);
+    if (word_is(s, p, we, "WITH")) { /* skip the plugin name */
+      p = skip_spaces(s, we);
+      if (p >= n) return npos;
+      p = is_quote(s[p]) ? literal_end(s, p) : word_end(s, p);
+      p = skip_spaces(s, p);
+      we = word_end(s, p);
+    }
+    if (!word_is(s, p, we, "BY") && !word_is(s, p, we, "AS")) return npos;
+    p = skip_spaces(s, we);
+    return (p < n && is_string_quote(s[p])) ? p : npos;
+  }
+
+  if (word_is(s, b, e, "REPLACE")) {
+    const size_t p = skip_spaces(s, e);
+    return (p < n && is_string_quote(s[p])) ? p : npos;
+  }
+  return npos;
+}
+
+/* Escapes [b, e) into out; false when the output limit is reached. */
+bool put_range(std::string &out, std::string_view s, size_t b, size_t e,
+               size_t base, size_t out_limit) {
+  for (; b < e; ++b)
+    if (!put_escaped(out, s[b], base, out_limit)) return false;
+  return true;
+}
+
+}  // namespace
+
+void append_escaped_mask_credentials(std::string &out, std::string_view str,
+                                     size_t out_limit) {
+  const size_t base = out.size();
+  const size_t n = str.size();
+  out.reserve(base + n + 16);
+  size_t pos = 0;
+  while (pos < n) {
+    const char c = str[pos];
+    if (is_quote(c)) {
+      const size_t e = literal_end(str, pos);
+      if (!put_range(out, str, pos, e, base, out_limit)) return;
+      pos = e;
+      continue;
+    }
+    if (is_word_char(c)) {
+      const size_t e = word_end(str, pos);
+      const size_t lit = credential_literal(str, pos, e);
+      if (lit == std::string_view::npos) {
+        if (!put_range(out, str, pos, e, base, out_limit)) return;
+        pos = e;
+        continue;
+      }
+      if (!put_range(out, str, pos, lit, base, out_limit)) return;
+      if (out_limit && (out.size() - base) + 5 > out_limit) return;
+      out.append("*****");
+      pos = literal_end(str, lit);
+      continue;
+    }
+    if (!put_escaped(out, c, base, out_limit)) return;
     ++pos;
   }
 }
@@ -360,57 +432,46 @@ static void append_escaped_replace_secret(std::string &out,
 }
 
 void append_query_object(std::string &out, int sql_command,
-                         std::string_view query, unsigned query_log_limit) {
+                         std::string_view query, unsigned query_log_limit,
+                         int error_code) {
   if (query_log_limit > 0 && query.size() > query_log_limit)
     query = query.substr(0, query_log_limit);
   const size_t out_limit = query_log_limit;
 
   switch (sql_command) {
+    /* Statements the server rewrites (sql_rewrite.cc). */
     case SQLCOM_GRANT:
     case SQLCOM_CREATE_USER:
     case SQLCOM_ALTER_USER:
     case SQLCOM_SET_PASSWORD:
     case SQLCOM_SET_OPTION:
     case SQLCOM_CHANGE_REPLICATION_SOURCE:
+    case SQLCOM_REPLICA_START:
     case SQLCOM_CREATE_SERVER:
     case SQLCOM_ALTER_SERVER:
-      break;
-    default:
-      append_escaped(out, query, out_limit);
+      /* Rewritten by the server: just normalise the token. */
+      if (query.find("<secret>") != std::string_view::npos)
+        append_escaped_replace_secret(out, query, out_limit);
+      else
+        append_escaped_mask_credentials(out, query, out_limit);
       return;
-  }
 
-  /* Rewritten by the server (sql_rewrite.cc): just normalise the token. */
-  if (query.find("<secret>") != std::string_view::npos) {
-    append_escaped_replace_secret(out, query, out_limit);
-    return;
-  }
+    /* The server never rewrites stored program bodies. */
+    case SQLCOM_CREATE_PROCEDURE:
+    case SQLCOM_CREATE_SPFUNCTION:
+    case SQLCOM_CREATE_TRIGGER:
+    case SQLCOM_CREATE_EVENT:
+    case SQLCOM_ALTER_EVENT:
+      append_escaped_mask_credentials(out, query, out_limit);
+      return;
 
-  /* Fallback: MariaDB keyword based masking. */
-  switch (sql_command) {
-    case SQLCOM_GRANT:
-    case SQLCOM_CREATE_USER:
-    case SQLCOM_ALTER_USER:
-      append_escaped_hide_passwords(out, query, out_limit, "IDENTIFIED", "BY",
-                                    "PASSWORD", '(');
-      break;
-    case SQLCOM_CHANGE_REPLICATION_SOURCE:
-      append_escaped_hide_passwords(out, query, out_limit, "SOURCE_PASSWORD",
-                                    "=", "MASTER_PASSWORD", '=');
-      break;
-    case SQLCOM_CREATE_SERVER:
-    case SQLCOM_ALTER_SERVER:
-      append_escaped_hide_passwords(out, query, out_limit, "PASSWORD", "", "",
-                                    0);
-      break;
-    case SQLCOM_SET_PASSWORD:
-    case SQLCOM_SET_OPTION:
-      append_escaped_hide_passwords(out, query, out_limit, "PASSWORD", "=",
-                                    "PASSWORD", '(');
-      break;
     default:
-      append_escaped(out, query, out_limit);
-      break;
+      /* A statement that failed (to parse) was possibly not rewritten. */
+      if (error_code != 0)
+        append_escaped_mask_credentials(out, query, out_limit);
+      else
+        append_escaped(out, query, out_limit);
+      return;
   }
 }
 
@@ -445,7 +506,7 @@ void format_query_line(std::string &out, time_t ts,
   out.push_back(',');
   out.append(db);
   out.append(",'");
-  append_query_object(out, sql_command, query, query_log_limit);
+  append_query_object(out, sql_command, query, query_log_limit, error_code);
   out.append("',");
   append_int(out, error_code);
   out.push_back('\n');

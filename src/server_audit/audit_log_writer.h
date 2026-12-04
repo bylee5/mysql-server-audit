@@ -105,12 +105,24 @@ class LogWriter {
   /* All below require file_mutex_. */
   bool open_file_locked(std::string *err);
   void close_file_locked();
-  void write_data_locked(std::string_view data);
+  /* Writes complete lines; returns the number of lines written. Lines that
+     could not be written are counted in events_lost_. */
+  uint64_t write_data_locked(std::string_view data);
   bool write_all_locked(const char *p, size_t len);
   void rotate_locked();
   std::string rotated_name(unsigned n) const;
   void set_error_locked(const std::string &msg, bool report);
+  void write_failed_locked(uint64_t lines_lost);
+  void write_succeeded_locked();
   void report_drop();
+
+  /* While writes fail (e.g. disk full) the error log gets at most one
+     failure message per kFailureReportInterval, and one message when
+     writing works again after a reported failure. A disk that is almost
+     full alternates between failing and working writes; failures that
+     start within the interval are not reported on their own, their lost
+     events are added to the next message. */
+  static constexpr int64_t kFailureReportInterval = 60; /* seconds */
 
   /* configuration (rotation fields guarded by file_mutex_) */
   WriteStrategy strategy_ = WriteStrategy::ASYNC;
@@ -126,6 +138,11 @@ class LogWriter {
   uint64_t rotate_size_ = 1000000;
   unsigned rotations_ = 9;
   std::string last_error_;
+  bool failing_ = false;            /* the last write failed */
+  bool failure_reported_ = false;   /* the current failure was reported */
+  int64_t failure_reported_at_ = 0; /* steady clock seconds */
+  uint64_t lost_since_report_ = 0;  /* lines lost since the last report */
+  uint64_t lost_while_failing_ = 0; /* lines lost since the failure began */
 
   /* buffer state */
   std::mutex buf_mutex_;

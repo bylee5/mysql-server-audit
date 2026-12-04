@@ -118,15 +118,15 @@ void append_header(std::string &out, time_t ts, std::string_view serverhost,
 void append_escaped(std::string &out, std::string_view str, size_t out_limit);
 
 /*
-  Mask passwords the MariaDB way:
-    <word1> <spaces> <word2> <spaces> 'password'  -> <word1> <word2> *****
-    <word0> <spaces> <chr0> ... 'password'        -> <word0> <chr0> ...*****
-  word2 / word0 may be empty, chr0 may be '\0'.
+  Escape like append_escaped and replace every quoted literal that follows a
+  credential keyword by "*****" (quotes included):
+    <word ending in PASSWORD> [=|(] 'x'   (also ... PASSWORD FOR <user> = 'x')
+    IDENTIFIED [WITH <plugin>] BY|AS 'x'
+    REPLACE 'x'
+  Keywords inside quoted literals / identifiers are ignored.
 */
-void append_escaped_hide_passwords(std::string &out, std::string_view str,
-                                   size_t out_limit, std::string_view word1,
-                                   std::string_view word2,
-                                   std::string_view word0, char chr0);
+void append_escaped_mask_credentials(std::string &out, std::string_view str,
+                                     size_t out_limit);
 
 /*
   Build the object field content (without the surrounding quotes) for a
@@ -135,11 +135,15 @@ void append_escaped_hide_passwords(std::string &out, std::string_view str,
      (0 = unlimited),
    - passwords are masked. MySQL already replaces passwords with "<secret>"
      in the query text given to audit plugins; that token is turned into
-     the MariaDB "*****" form. Statements that were not rewritten by the
-     server go through the MariaDB keyword based masking as a fallback.
+     the MariaDB "*****" form. Statements the server does not rewrite go
+     through keyword based masking (append_escaped_mask_credentials):
+     password statements without "<secret>", stored program bodies
+     (CREATE PROCEDURE/FUNCTION/TRIGGER/EVENT, ALTER EVENT) and any
+     statement that failed (error_code != 0), e.g. one that did not parse.
 */
 void append_query_object(std::string &out, int sql_command,
-                         std::string_view query, unsigned query_log_limit);
+                         std::string_view query, unsigned query_log_limit,
+                         int error_code = 0);
 
 /*
   Full lines (each terminated by '\n').

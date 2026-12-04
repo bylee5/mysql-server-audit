@@ -332,9 +332,9 @@ mysql-test/suite/server_audit/   # MTR 테스트 + RDS 골든 파일
 - 산출물: 성능 보고서 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)
 
 ### Phase 4. 운영 기능·안정화 (2주)
-- [ ] 쓰기 실패/디스크 풀 처리, 서버 종료·언인스톨 시 버퍼 비우기 보장
-- [ ] 장시간 부하(24h+), ASAN/TSAN/Valgrind
-- [ ] Replication / Group Replication 환경 확인
+- [x] 쓰기 실패/디스크 풀 처리, 서버 종료·언인스톨 시 버퍼 비우기 보장
+- [ ] 장시간 부하(24h+) (ASAN/TSAN은 완료)
+- [ ] Replication(완료) / Group Replication 환경 확인
 - [ ] 문서: 설치 가이드, **RDS 설정 → 이 플러그인 설정 대응표**, 포맷 명세, 운영 가이드
 - 산출물: v1.0 후보
 
@@ -431,10 +431,25 @@ mysql-test/suite/server_audit/   # MTR 테스트 + RDS 골든 파일
   - `COM_STMT_EXECUTE`: 값이 채워진 문장으로 실행마다 1건 기록, 오류 코드·비밀번호 마스킹·이벤트 필터 정상
   - 버그 수정: 실패한 `COM_STMT_PREPARE`(구문 오류, 권한 오류)가 기록되지 않았음. 서버가 STATUS 이벤트에 빈 쿼리를 넘기기 때문 → `GENERAL_ERROR` 이벤트의 문장 텍스트·명령 종류를 스레드별로 보관했다가 사용
   - `CHANGEUSER`: 새 사용자·DB, 실패 시 오류 코드(1045), 연결 ID 유지, `excl_users` 적용 확인
+- **평문 비밀번호 마스킹 (2026-12-03)**
+  - 평문이 남던 경우: 구문 오류 문장(`CREATE USERR ... IDENTIFIED BY '...'`), **저장 프로그램 본문**(`CREATE PROCEDURE/EVENT ... IDENTIFIED BY '...'`, 성공해도 서버가 다시 쓰지 않음), 실패한 `IDENTIFIED WITH ... AS '<hash>'`. `START REPLICA ... PASSWORD`는 `<secret>`이 정규화되지 않았음
+  - 키워드 기반 마스킹(`append_escaped_mask_credentials`)으로 대체: `PASSWORD`로 끝나는 단어, `IDENTIFIED [WITH x] BY/AS`, `REPLACE` 뒤 문자열. 따옴표 안 키워드 무시, `''`·`\'` 이스케이프 처리(MariaDB 방식은 `'it''s'`의 뒷부분이 남았음)
+  - 적용 대상: 서버가 다시 쓰는 명령(`<secret>` 없을 때), 저장 프로그램 생성 명령, 실패한 모든 문장
+- **디스크 풀 (2026-12-03)**: `tests/integration/diskfull.sh` (tmpfs, 전략 4개 × 11개 검사)
+  - 수정 전: 오류 로그 폭주(SYNC에서 쿼리 3000건 → 3024줄), 잘린 줄이 파일에 남음, 유실이 `events_lost`에 집계되지 않음, 회복 후에도 `last_error` 유지
+  - 수정: 실패한 쓰기는 `ftruncate`로 되돌림(실제 파일 크기 기준이라 logrotate `copytruncate` 뒤에도 NUL로 늘어나지 않음), 유실 집계, 실패 메시지 최대 60초에 1번 + 회복 메시지 1번(성공/실패가 오가도 분당 최대 2줄), 회복 시 `last_error` 비움
+  - 서버는 모든 전략에서 쿼리를 계속 처리(3000건 1~3초), 공간이 생기면 자동 재개
+- **복제 (2026-12-03)**: `tests/integration/replication.sh` (GTID, 멀티스레드 applier, replica 재시작) 3개 버전 모두 15/15
+  - 복제로 적용된 변경은 replica에 기록되지 않음(applier는 감사 이벤트를 만들지 않음). source에는 복제 사용자의 접속·초기화 문장이 기록됨
+- **ASAN/TSAN (2026-12-03)**: `scripts/sanitize.sh`, `tests/integration/sanitize.sh`
+  - 단위 테스트 ASAN+UBSAN, TSAN 모두 경고 없음
+  - 플러그인만 계측하고 공식 mysqld에 런타임을 LD_PRELOAD(mysqld의 파일 capability 때문에 복사본으로 실행). ASAN·TSAN 각각: 기능 검증 57/57, sysbench 동시 부하(read_write 8스레드 + 접속 반복 8스레드, 60초) + 로그 회전·파일 전환·필터 변경 반복, 정상 종료(ASAN 누수 검사) → 플러그인 관련 보고 0건
+  - TSAN은 계측되지 않은 mysqld 내부(InnoDB `os_event`, `memcpy` 등)에서 오탐을 수백 건 보고함 → 플러그인 프레임이 있는 보고만 실패로 셈. TSAN mysqld는 매우 느려 타임존 적재를 건너뛰고(`MYSQL_INITDB_SKIP_TZINFO`), 경고가 있으면 종료 코드 66을 돌려주므로 `exitcode=0`
+  - GCC 11 TSAN은 `pthread_cond_clockwait`를 가로채지 못해 `wait_for`에서 가짜 이중 잠금·경합을 보고함 → TSAN 빌드에서만 libstdc++가 `pthread_cond_timedwait`를 쓰게 함
 - 테스트
-  - 8.4.7: 단위 95개, 기능 검증 52개 통과
-  - 9.7.4: 단위 102개, 기능 검증 59개(9.x 명령 7개 포함) 통과, MariaDB 비교에서 8.4.7과 출력 차이는 클라이언트 동작 1줄뿐
-  - 26.10.0: 단위 102개, 기능 검증 59개 통과, MariaDB 비교 출력이 9.7.4와 동일
+  - 8.4.7: 단위 149개, 기능 검증 57개, 디스크 풀 44개, 복제 15개 통과
+  - 9.7.4: 단위 156개, 기능 검증 64개(9.x 명령 7개 포함), 디스크 풀 44개, 복제 15개 통과. MariaDB 비교에서 8.4.7과 출력 차이는 클라이언트 동작 1줄뿐
+  - 26.10.0: 단위 156개, 기능 검증 64개, 디스크 풀 44개, 복제 15개 통과. MariaDB 비교 출력이 9.7.4와 동일
 - 문서: [README.md](README.md), [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) (MariaDB/RDS와의 차이)
 
 ### 남은 작업
@@ -442,8 +457,9 @@ mysql-test/suite/server_audit/   # MTR 테스트 + RDS 골든 파일
 - [x] `server_audit_buffer_size` 기본값 1MB → 8MB (2026-11-30 결정. 정상 디스크에서도 초당 9만 이벤트일 때 드물게 DML 기록이 버려졌음)
 - [x] 바이너리 프로토콜 prepared statement(`COM_STMT_EXECUTE`) 기록 검증 (2026-12-03, 실패한 `COM_STMT_PREPARE` 미기록 버그 수정)
 - [x] `CHANGEUSER` 검증 (2026-12-03, 테스트 클라이언트 `tests/client`)
-- [ ] 문법 오류로 서버가 비밀번호를 가리지 못한 문장(예: `CREATE USERR ... IDENTIFIED BY '...'`)은 평문이 기록됨 (text/binary 프로토콜 공통, 기존 동작)
-- [ ] Phase 4: ASAN/TSAN 빌드, 24시간 이상 부하, 디스크 풀 상황, Replication 환경
+- [x] 서버가 비밀번호를 가리지 못한 문장의 평문 기록 (2026-12-03, 키워드 기반 마스킹)
+- [x] Phase 4 일부: ASAN/TSAN, 디스크 풀, Replication (2026-12-03)
+- [ ] Phase 4 나머지: 24시간 이상 부하, Group Replication
 - [ ] Phase 5: AL2023 실제 서버(MySQL 공식 el9 RPM)에 설치 검증, RPM 패키징, CloudWatch Agent 실연동
 - [ ] 2차: TABLE 이벤트, syslog 출력, PROXY_CONNECT
 

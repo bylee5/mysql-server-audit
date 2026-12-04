@@ -6,9 +6,12 @@ export MSYS_NO_PATHCONV=1
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"   # server version to test
-SO="$ROOT/out/mysql-$MYSQL_VERSION/server_audit.so"
+SO="${SO:-$ROOT/out/mysql-$MYSQL_VERSION/server_audit.so}"
+# extra docker run arguments, e.g. sanitizer runtime (tests/integration/sanitize.sh)
+read -r -a EXTRA_RUN_ARGS <<< "${DOCKER_RUN_ARGS:-}"
+IMAGE_ARGS="${MYSQL_ENTRYPOINT_ARGS:-}"
 [ -f "$SO" ] || { echo "run: MYSQL_VERSION=$MYSQL_VERSION bash scripts/build.sh"; exit 1; }
-C=sa-feat
+C="${FEAT_CONTAINER:-sa-feat}"
 PASS=0
 FAIL=0
 
@@ -26,13 +29,13 @@ expect_count() { # file pattern expected description
 }
 
 docker rm -f $C >/dev/null 2>&1
-docker run -d --name $C -e MYSQL_ROOT_PASSWORD=root \
+docker run -d --name $C -e MYSQL_ROOT_PASSWORD=root "${EXTRA_RUN_ARGS[@]}" \
   -v "$SO:/usr/lib64/mysql/plugin/server_audit.so:ro" \
-  mysql:$MYSQL_VERSION --plugin-load-add=server_audit.so \
+  mysql:$MYSQL_VERSION $IMAGE_ARGS --plugin-load-add=server_audit.so \
   --loose-server-audit-events=CONNECT,QUERY >/dev/null
 trap 'docker rm -f $C >/dev/null 2>&1' EXIT
 wait_server() {
-  for _ in $(seq 1 200); do sql "SELECT 1" >/dev/null && return 0; sleep 3; done
+  for _ in $(seq 1 ${WAIT_ROUNDS:-200}); do sql "SELECT 1" >/dev/null && return 0; sleep 3; done
   echo "server did not start"; docker logs $C 2>&1 | tail -20; exit 1
 }
 wait_server
@@ -51,6 +54,27 @@ sql "CREATE USER u2@'%' IDENTIFIED WITH caching_sha2_password BY 'Secret#4'"
 sql "DROP USER u1@'%', u2@'%'"
 expect_count pw.log "Secret#" 0 "no plain password in the log"
 expect_count pw.log "\*\*\*\*\*" 4 "4 masked statements"
+
+# Statements the server does not rewrite: parse errors, stored program
+# bodies, failed account statements. Every PW_ value must be masked.
+newlog pw2.log
+for q in \
+  "CREATE USERR a1 IDENTIFIED BY 'PW_01'" \
+  "CREATE USER a2 IDENTIFIED WITH caching_sha2_password BY 'PW_02' X" \
+  "ALTER USER app@'%' IDENTIFIED BY 'PW_03' REPLACE 'PW_04' X" \
+  "SET PASSWORD FOR app@'%' = 'PW_05' X" \
+  "ALTER USER app@'%' IDENTIFIED WITH caching_sha2_password AS '\$A\$005\$PW_06'" \
+  "CREATE PROCEDURE shop.p_pw() CREATE USER a3 IDENTIFIED BY 'PW_07'" \
+  "CREATE EVENT shop.e_pw ON SCHEDULE EVERY 1 DAY DO ALTER USER a3 IDENTIFIED BY 'PW_08'" \
+  "CHANGE REPLICATION SOURCE TO SOURCE_PASSWORD='PW_09' X" \
+  "START REPLICA USER='r' PASSWORD='PW_10'"; do
+  sql "$q"
+done
+expect_count pw2.log "PW_" 0 "no plain password (parse errors, stored programs)"
+expect_count pw2.log "IDENTIFIED BY \*\*\*\*\*" 4 "IDENTIFIED BY masked"
+expect_count pw2.log "AS \*\*\*\*\*',1827$" 1 "IDENTIFIED ... AS masked"
+expect_count pw2.log "<secret>" 0 "server <secret> token normalised"
+expect_count pw2.log "'CREATE PROCEDURE shop.p_pw() CREATE USER a3 IDENTIFIED BY \*\*\*\*\*',0$" 1 "procedure body masked"
 
 echo "== events filter"
 newlog ev.log

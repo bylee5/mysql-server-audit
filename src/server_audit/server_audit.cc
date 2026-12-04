@@ -35,8 +35,8 @@
 #include "audit_log_writer.h"
 #include "typelib.h"
 
-#define SERVER_AUDIT_VERSION 0x0004
-#define SERVER_AUDIT_VERSION_STR "0.4.1"
+#define SERVER_AUDIT_VERSION 0x0005
+#define SERVER_AUDIT_VERSION_STR "0.5.0"
 
 using server_audit::LogWriter;
 using server_audit::UserList;
