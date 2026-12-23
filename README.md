@@ -5,7 +5,7 @@ MySQL Community Server 8.4, 9.7, 26.10용 감사(audit) 로그 플러그인입�
 
 - 대상: MySQL Community **8.4.7**, **9.7.4**, **26.10.0** / Amazon Linux 2023 (x86_64). 소스는 하나이고, 서버 버전마다 따로 빌드합니다
 - 라이선스: GPLv2 ([LICENSE](LICENSE)). MySQL 플러그인은 서버와 링크되므로 GPLv2를 따른다
-- 현재 버전: 0.6.0
+- 현재 버전: 0.7.0
 - 진행 상황과 남은 작업: [PLAN.md](PLAN.md) 12장
 - RDS/MariaDB와 다른 점: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
 
@@ -62,7 +62,7 @@ bash tests/perf/saturation.sh         # 버퍼 포화 시 전략별 동작 검�
 
    ```bash
    mysql -NBe 'select @@version'    # 서버 버전 확인 (예: 26.10.0)
-   sudo cp server_audit-0.6.0-mysql26.10.0-al2023-x86_64.so $(mysql -NBe 'select @@plugin_dir')/server_audit.so
+   sudo cp server_audit-0.7.0-mysql26.10.0-al2023-x86_64.so $(mysql -NBe 'select @@plugin_dir')/server_audit.so
    sudo chmod 755 $(mysql -NBe 'select @@plugin_dir')/server_audit.so
    ```
 
