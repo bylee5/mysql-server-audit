@@ -36,12 +36,20 @@ enum : unsigned long long {
   /* Not in MariaDB: SELECT statements only (the complement of
      QUERY_DML_NO_SELECT within QUERY_DML). */
   EV_QUERY_DML_SELECT = 128,
+  /* Not in MariaDB: statements that failed with a syntax error, whatever
+     their kind. The server may not know the kind of such a statement
+     (e.g. "SELEC 1"), so the groups above cannot select it. */
+  EV_QUERY_SYNTAX_ERROR = 256,
 };
+/* Error codes treated as syntax errors: ER_PARSE_ERROR, ER_SYNTAX_ERROR. */
+constexpr int ERR_PARSE_ERROR = 1064;
+constexpr int ERR_SYNTAX_ERROR = 1149;
 /* Any query related bit. */
 constexpr unsigned long long EV_QUERY_ANY = EV_QUERY_ALL | EV_QUERY_DDL |
                                             EV_QUERY_DML | EV_QUERY_DCL |
                                             EV_QUERY_DML_NO_SELECT |
-                                            EV_QUERY_DML_SELECT;
+                                            EV_QUERY_DML_SELECT |
+                                            EV_QUERY_SYNTAX_ERROR;
 
 /*
   Map a SQLCOM_* value to EV_QUERY_* bits.
@@ -58,6 +66,11 @@ inline bool is_dml_cmdtype(unsigned long long cmdtype) {
 /* server_audit_events = '' means "log everything", as in MariaDB. */
 inline bool connect_enabled(unsigned long long events) {
   return events == 0 || (events & EV_CONNECT);
+}
+/* QUERY_SYNTAX_ERROR: log a statement that failed with a syntax error. */
+inline bool syntax_error_selected(unsigned long long events, int error_code) {
+  return (events & EV_QUERY_SYNTAX_ERROR) &&
+         (error_code == ERR_PARSE_ERROR || error_code == ERR_SYNTAX_ERROR);
 }
 inline bool query_class_enabled(unsigned long long events) {
   return events == 0 || (events & EV_QUERY_ANY);

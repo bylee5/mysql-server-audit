@@ -221,6 +221,20 @@ static void test_classification() {
   EXPECT_FALSE(query_selected(EV_QUERY_DML_SELECT, ins));
   EXPECT_FALSE(query_selected(EV_QUERY_DML_SELECT, ddl));
   EXPECT_FALSE(query_selected(EV_QUERY_DML_SELECT, set));
+
+  // QUERY_SYNTAX_ERROR: selected by error code, not by statement group
+  EXPECT_FALSE(query_selected(EV_QUERY_SYNTAX_ERROR, set));
+  EXPECT_FALSE(query_selected(EV_QUERY_SYNTAX_ERROR, sel));
+  EXPECT_TRUE(syntax_error_selected(EV_QUERY_SYNTAX_ERROR, 1064));
+  EXPECT_TRUE(syntax_error_selected(EV_QUERY_SYNTAX_ERROR, 1149));
+  EXPECT_TRUE(syntax_error_selected(EV_QUERY_SYNTAX_ERROR | EV_QUERY_DML_SELECT, 1064));
+  EXPECT_FALSE(syntax_error_selected(EV_QUERY_SYNTAX_ERROR, 0));
+  EXPECT_FALSE(syntax_error_selected(EV_QUERY_SYNTAX_ERROR, 1146));
+  EXPECT_FALSE(syntax_error_selected(EV_QUERY_DML_SELECT, 1064));
+  EXPECT_FALSE(syntax_error_selected(EV_QUERY_ALL, 1064));
+  EXPECT_FALSE(syntax_error_selected(0, 1064));
+  EXPECT_TRUE(query_class_enabled(EV_QUERY_SYNTAX_ERROR));
+  EXPECT_FALSE(connect_enabled(EV_QUERY_SYNTAX_ERROR));
   EXPECT_FALSE(connect_enabled(EV_QUERY_DML_SELECT));
   EXPECT_TRUE(query_class_enabled(EV_QUERY_DML_SELECT));
 

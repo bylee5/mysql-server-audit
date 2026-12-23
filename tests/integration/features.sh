@@ -103,6 +103,47 @@ expect_count ev4.log "INSERT INTO" 0 "QUERY_DML_SELECT: INSERT skipped"
 expect_count ev4.log "CREATE TABLE shop.t3" 0 "QUERY_DML_SELECT: DDL skipped"
 expect_count ev4.log "SET @x" 0 "QUERY_DML_SELECT: SET skipped"
 
+# syntax errors: the groups cannot select them when the server could not tell
+# the kind of statement; QUERY_SYNTAX_ERROR selects them by error code
+newlog ev5.log
+sql "SET GLOBAL server_audit_events='QUERY_DDL,QUERY_DCL,QUERY_DML_SELECT'"
+app "CREAT TABLE shop.zs_ddl (id INT)"
+app "GRANTT SELECT ON shop.* TO zs_dcl"
+app "SELEC 1 AS zs_sel"
+sql "SET GLOBAL server_audit_events='CONNECT,QUERY'"
+expect_count ev5.log "zs_ddl\|zs_dcl\|zs_sel" 0 "groups only: unclassified syntax errors not logged"
+
+newlog ev6.log
+sql "SET GLOBAL server_audit_events='QUERY_SYNTAX_ERROR'"
+app "CREAT TABLE shop.zs_ddl (id INT)"
+app "GRANTT SELECT ON shop.* TO zs_dcl"
+app "SELEC 1 AS zs_sel"
+app "CREATE TABLE shop.zs_paren (id INT"
+app "DROP TABLE shop.zs_tail zz"
+app "SELECT * FROM shop.zs_missing"
+app "SELECT 1 AS zs_ok"
+app "INSERT INTO shop.t VALUES (4,'zs_ins')"
+sql "SET GLOBAL server_audit_events='CONNECT,QUERY'"
+expect_count ev6.log ",app,.*,CONNECT," 0 "QUERY_SYNTAX_ERROR: no CONNECT records"
+expect_count ev6.log "CREAT TABLE shop.zs_ddl.*,1064$" 1 "QUERY_SYNTAX_ERROR: misspelled DDL logged"
+expect_count ev6.log "GRANTT SELECT.*zs_dcl',1064$" 1 "QUERY_SYNTAX_ERROR: misspelled DCL logged"
+expect_count ev6.log "SELEC 1 AS zs_sel',1064$" 1 "QUERY_SYNTAX_ERROR: misspelled SELECT logged"
+expect_count ev6.log "zs_paren.*,1064$" 1 "QUERY_SYNTAX_ERROR: incomplete statement logged"
+expect_count ev6.log "zs_tail zz',1064$" 1 "QUERY_SYNTAX_ERROR: classified statement with syntax error logged"
+expect_count ev6.log "zs_missing" 0 "QUERY_SYNTAX_ERROR: other errors (1146) skipped"
+expect_count ev6.log "zs_ok" 0 "QUERY_SYNTAX_ERROR: successful SELECT skipped"
+expect_count ev6.log "zs_ins" 0 "QUERY_SYNTAX_ERROR: successful INSERT skipped"
+
+newlog ev7.log
+sql "SET GLOBAL server_audit_events='QUERY_DML_SELECT,QUERY_SYNTAX_ERROR'"
+app "SELECT 1 AS zs_ok2"
+app "SELEC 1 AS zs_sel2"
+app "INSERT INTO shop.t VALUES (5,'zs_ins2')"
+sql "SET GLOBAL server_audit_events='CONNECT,QUERY'"
+expect_count ev7.log "SELECT 1 AS zs_ok2',0$" 1 "QUERY_DML_SELECT,QUERY_SYNTAX_ERROR: SELECT logged"
+expect_count ev7.log "SELEC 1 AS zs_sel2',1064$" 1 "QUERY_DML_SELECT,QUERY_SYNTAX_ERROR: syntax error logged"
+expect_count ev7.log "zs_ins2" 0 "QUERY_DML_SELECT,QUERY_SYNTAX_ERROR: INSERT skipped"
+
 newlog ev3.log
 sql "SET GLOBAL server_audit_events='CONNECT'"
 app "SELECT 1"
@@ -208,6 +249,20 @@ EOF
 sql "SET GLOBAL server_audit_events='CONNECT,QUERY'"
 expect_count ps3.log "VALUES (\\\\'111\\\\', \\\\'g\\\\')" 0 "QUERY_DML_SELECT: executed INSERT skipped"
 expect_count ps3.log "SELECT v FROM t WHERE id = \\\\'111\\\\'" 1 "QUERY_DML_SELECT: executed SELECT logged"
+
+newlog ps4.log
+sql "SET GLOBAL server_audit_events='QUERY_SYNTAX_ERROR'"
+client <<'EOF'
+connect app App#123 shop
+prepare SELEC zs_ps_bad
+prepare SELECT * FROM zs_ps_missing
+prepare SELECT v FROM t WHERE id = ?
+exec 111
+EOF
+sql "SET GLOBAL server_audit_events='CONNECT,QUERY'"
+expect_count ps4.log "'SELEC zs_ps_bad',1064$" 1 "QUERY_SYNTAX_ERROR: failed prepare (syntax) logged"
+expect_count ps4.log "zs_ps_missing" 0 "QUERY_SYNTAX_ERROR: failed prepare (1146) skipped"
+expect_count ps4.log "SELECT v FROM t" 0 "QUERY_SYNTAX_ERROR: executed SELECT skipped"
 
 echo "== COM_CHANGE_USER"
 newlog cu.log

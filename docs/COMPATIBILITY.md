@@ -52,6 +52,7 @@ RDS도 MySQL 위에서 동작하므로 RDS에서도 같을 가능성이 높지�
 | MySQL 9.x 이상(9.7, 26.10) 전용 명령 | `CREATE/ALTER/DROP LIBRARY`는 `QUERY_DDL`, `CREATE/DROP MASKING POLICY`는 `QUERY_DCL`. `SHOW CREATE ...`는 `QUERY`로만 기록 | 해당 명령 없음 |
 | `server_audit_logging` 기본값 | `ON` (플러그인을 설치하면 바로 기록) | `OFF` |
 | `QUERY_DML_SELECT` (0.6.0 부터) | SELECT 문장만 기록 (`QUERY_DML` 에서 `QUERY_DML_NO_SELECT` 를 뺀 것). `INSERT ... SELECT` 같은 쓰기 문장은 포함하지 않음 | 없는 값 |
+| `QUERY_SYNTAX_ERROR` (0.7.0 부터) | 구문 오류(1064, 1149)로 실패한 문장을 종류와 관계없이 기록. 앞부분에서 구문 오류가 나면 서버가 문장 종류를 정하지 못해(예: `SELEC 1`, `CREAT TABLE ...`, `CREATE TABLE t (id INT`) `QUERY_DDL`·`QUERY_DCL`·`QUERY_DML*` 로는 기록되지 않고 `QUERY` 일 때만 기록되므로, 분류별로 기록하면서 구문 오류도 남기려면 함께 지정. 예: `CONNECT,QUERY_DDL,QUERY_DCL,QUERY_SYNTAX_ERROR`. 다른 오류(권한, 테이블 없음 등)는 문장 종류로 판단 | 없는 값 |
 | `server_audit_events` 기본값 | `CONNECT` | 빈 값(모든 이벤트) |
 | incl/excl 목록이 겹칠 때 | `incl_users`가 우선한다는 결과는 같음. 다만 겹치는 사용자를 다른 목록에서 자동으로 지우거나 경고를 띄우지는 않음 | 자동으로 정리하고 경고를 띄움 |
 | 시작 옵션 | `mysqld --initialize`에서는 플러그인이 적재되지 않으므로 `loose-` 접두어가 필요함 | — |

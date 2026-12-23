@@ -35,8 +35,8 @@
 #include "audit_log_writer.h"
 #include "typelib.h"
 
-#define SERVER_AUDIT_VERSION 0x0006
-#define SERVER_AUDIT_VERSION_STR "0.6.0"
+#define SERVER_AUDIT_VERSION 0x0007
+#define SERVER_AUDIT_VERSION_STR "0.7.0"
 
 using server_audit::LogWriter;
 using server_audit::UserList;
@@ -85,7 +85,7 @@ SERVICE_TYPE(mysql_string_factory) *g_str_factory = nullptr;
 const char *event_names[] = {"CONNECT",   "QUERY",     "TABLE",
                              "QUERY_DDL", "QUERY_DML", "QUERY_DCL",
                              "QUERY_DML_NO_SELECT", "QUERY_DML_SELECT",
-                             nullptr};
+                             "QUERY_SYNTAX_ERROR", nullptr};
 TYPELIB events_typelib = {std::size(event_names) - 1, "", event_names,
                           nullptr};
 
@@ -268,7 +268,8 @@ MYSQL_SYSVAR_BOOL(logging, sv_logging, PLUGIN_VAR_OPCMDARG,
 MYSQL_SYSVAR_SET(events, sv_events, PLUGIN_VAR_RQCMDARG,
                  "Specifies the set of events to monitor. Can be CONNECT, "
                  "QUERY, QUERY_DDL, QUERY_DML, QUERY_DML_NO_SELECT, "
-                 "QUERY_DML_SELECT, QUERY_DCL. Empty means all events. TABLE is accepted for "
+                 "QUERY_DML_SELECT, QUERY_DCL, QUERY_SYNTAX_ERROR. Empty "
+                 "means all events. TABLE is accepted for "
                  "compatibility but not implemented.",
                  nullptr, update_events, server_audit::EV_CONNECT,
                  &events_typelib);
@@ -533,7 +534,9 @@ void handle_general(MYSQL_THD thd, const mysql_event_general *e,
 
   const unsigned long long cmdtype =
       server_audit::sql_command_to_cmdtype(sql_command);
-  if (!server_audit::query_selected(events, cmdtype)) return;
+  if (!server_audit::query_selected(events, cmdtype) &&
+      !server_audit::syntax_error_selected(events, e->general_error_code))
+    return;
 
   std::string_view user =
       server_audit::user_from_general_user(sv(e->general_user));

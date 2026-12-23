@@ -27,6 +27,8 @@ namespace server_audit {
   SQLCOM_* names. Differences (documented in docs/COMPATIBILITY.md):
    - EVENT DDL is classified as QUERY_DDL.
    - QUERY_DML_SELECT (not in MariaDB) selects SELECT statements only.
+   - QUERY_SYNTAX_ERROR (not in MariaDB) is not a statement group: it is
+     checked on the error code (syntax_error_selected() in the header).
    - ALTER USER, SET PASSWORD and SET DEFAULT ROLE are classified as
      QUERY_DCL.
    - Commands that only exist in newer servers (MySQL 9.x), detected at
