@@ -93,6 +93,16 @@ sql "SET GLOBAL server_audit_events='CONNECT,QUERY'"
 expect_count ev2.log "INSERT INTO" 1 "QUERY_DML_NO_SELECT: INSERT logged"
 expect_count ev2.log "SELECT \* FROM shop.t" 0 "QUERY_DML_NO_SELECT: SELECT skipped"
 
+newlog ev4.log
+sql "SET GLOBAL server_audit_events='QUERY_DML_SELECT'"
+app "INSERT INTO shop.t VALUES (3,'c'); SELECT * FROM shop.t WHERE id=3; CREATE TABLE shop.t3 (id INT); SET @x=1"
+sql "SET GLOBAL server_audit_events='CONNECT,QUERY'"
+expect_count ev4.log ",app,.*,CONNECT," 0 "QUERY_DML_SELECT: no CONNECT records"
+expect_count ev4.log "SELECT \* FROM shop.t WHERE id=3" 1 "QUERY_DML_SELECT: SELECT logged"
+expect_count ev4.log "INSERT INTO" 0 "QUERY_DML_SELECT: INSERT skipped"
+expect_count ev4.log "CREATE TABLE shop.t3" 0 "QUERY_DML_SELECT: DDL skipped"
+expect_count ev4.log "SET @x" 0 "QUERY_DML_SELECT: SET skipped"
+
 newlog ev3.log
 sql "SET GLOBAL server_audit_events='CONNECT'"
 app "SELECT 1"
@@ -185,6 +195,19 @@ expect_count ps2.log "VALUES (\\\\'110\\\\', \\\\'f\\\\')" 1 "QUERY_DML_NO_SELEC
 expect_count ps2.log "SELECT v FROM" 0 "QUERY_DML_NO_SELECT: executed SELECT skipped"
 expect_count ps2.log "'INSERT INTO no_such_table_ps VALUES (1)',1146$" 1 "QUERY_DML_NO_SELECT: failed INSERT prepare logged"
 expect_count ps2.log "SELECT \* FROM no_such_table_ps" 0 "QUERY_DML_NO_SELECT: failed SELECT prepare skipped"
+
+newlog ps3.log
+sql "SET GLOBAL server_audit_events='QUERY_DML_SELECT'"
+client <<'EOF'
+connect app App#123 shop
+prepare INSERT INTO t (id, v) VALUES (?, 'g')
+exec 111
+prepare SELECT v FROM t WHERE id = ?
+exec 111
+EOF
+sql "SET GLOBAL server_audit_events='CONNECT,QUERY'"
+expect_count ps3.log "VALUES (\\\\'111\\\\', \\\\'g\\\\')" 0 "QUERY_DML_SELECT: executed INSERT skipped"
+expect_count ps3.log "SELECT v FROM t WHERE id = \\\\'111\\\\'" 1 "QUERY_DML_SELECT: executed SELECT logged"
 
 echo "== COM_CHANGE_USER"
 newlog cu.log

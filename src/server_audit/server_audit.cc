@@ -35,8 +35,8 @@
 #include "audit_log_writer.h"
 #include "typelib.h"
 
-#define SERVER_AUDIT_VERSION 0x0005
-#define SERVER_AUDIT_VERSION_STR "0.5.0"
+#define SERVER_AUDIT_VERSION 0x0006
+#define SERVER_AUDIT_VERSION_STR "0.6.0"
 
 using server_audit::LogWriter;
 using server_audit::UserList;
@@ -84,7 +84,8 @@ SERVICE_TYPE(mysql_string_factory) *g_str_factory = nullptr;
 
 const char *event_names[] = {"CONNECT",   "QUERY",     "TABLE",
                              "QUERY_DDL", "QUERY_DML", "QUERY_DCL",
-                             "QUERY_DML_NO_SELECT", nullptr};
+                             "QUERY_DML_NO_SELECT", "QUERY_DML_SELECT",
+                             nullptr};
 TYPELIB events_typelib = {std::size(event_names) - 1, "", event_names,
                           nullptr};
 
@@ -267,7 +268,7 @@ MYSQL_SYSVAR_BOOL(logging, sv_logging, PLUGIN_VAR_OPCMDARG,
 MYSQL_SYSVAR_SET(events, sv_events, PLUGIN_VAR_RQCMDARG,
                  "Specifies the set of events to monitor. Can be CONNECT, "
                  "QUERY, QUERY_DDL, QUERY_DML, QUERY_DML_NO_SELECT, "
-                 "QUERY_DCL. Empty means all events. TABLE is accepted for "
+                 "QUERY_DML_SELECT, QUERY_DCL. Empty means all events. TABLE is accepted for "
                  "compatibility but not implemented.",
                  nullptr, update_events, server_audit::EV_CONNECT,
                  &events_typelib);

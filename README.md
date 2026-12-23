@@ -106,7 +106,7 @@ bash tests/perf/saturation.sh         # 버퍼 포화 시 전략별 동작 검�
 | 변수 | 기본값 | 동적 | 설명 |
 |---|---|---|---|
 | `server_audit_logging` | `ON` | O | 로깅을 켜고 끈다 |
-| `server_audit_events` | `CONNECT` | O | `CONNECT`, `QUERY`, `QUERY_DDL`, `QUERY_DML`, `QUERY_DML_NO_SELECT`, `QUERY_DCL`. 빈 값이면 모든 이벤트를 기록한다 |
+| `server_audit_events` | `CONNECT` | O | `CONNECT`, `QUERY`, `QUERY_DDL`, `QUERY_DML`, `QUERY_DML_NO_SELECT`, `QUERY_DML_SELECT`(SELECT 만, 0.6.0 부터), `QUERY_DCL`. 빈 값이면 모든 이벤트를 기록한다 |
 | `server_audit_incl_users` | (빈 값) | O | 기록할 사용자(쉼표 구분). 지정하면 `excl_users`보다 우선한다 |
 | `server_audit_excl_users` | (빈 값) | O | 제외할 사용자(쉼표 구분) |
 | `server_audit_file_path` | `server_audit.log` | O | 로그 파일 경로. 상대 경로는 datadir 기준이고, 디렉터리를 지정하면 그 아래 `server_audit.log`에 쓴다 |

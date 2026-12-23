@@ -177,7 +177,10 @@ static void test_query_object() {
 }
 
 static void test_classification() {
-  EXPECT_EQ(sql_command_to_cmdtype(SQLCOM_SELECT), (unsigned long long)EV_QUERY_DML);
+  EXPECT_EQ(sql_command_to_cmdtype(SQLCOM_SELECT),
+            (unsigned long long)(EV_QUERY_DML | EV_QUERY_DML_SELECT));
+  EXPECT_EQ(sql_command_to_cmdtype(SQLCOM_INSERT_SELECT),
+            (unsigned long long)(EV_QUERY_DML | EV_QUERY_DML_NO_SELECT));
   EXPECT_EQ(sql_command_to_cmdtype(SQLCOM_INSERT),
             (unsigned long long)(EV_QUERY_DML | EV_QUERY_DML_NO_SELECT));
   EXPECT_EQ(sql_command_to_cmdtype(SQLCOM_CREATE_TABLE), (unsigned long long)EV_QUERY_DDL);
@@ -214,6 +217,12 @@ static void test_classification() {
   EXPECT_TRUE(query_selected(EV_QUERY_DML, sel));
   EXPECT_FALSE(query_selected(EV_QUERY_DML_NO_SELECT, sel));
   EXPECT_TRUE(query_selected(EV_QUERY_DML_NO_SELECT, ins));
+  EXPECT_TRUE(query_selected(EV_QUERY_DML_SELECT, sel));
+  EXPECT_FALSE(query_selected(EV_QUERY_DML_SELECT, ins));
+  EXPECT_FALSE(query_selected(EV_QUERY_DML_SELECT, ddl));
+  EXPECT_FALSE(query_selected(EV_QUERY_DML_SELECT, set));
+  EXPECT_FALSE(connect_enabled(EV_QUERY_DML_SELECT));
+  EXPECT_TRUE(query_class_enabled(EV_QUERY_DML_SELECT));
 
   EXPECT_TRUE(connect_enabled(0));
   EXPECT_TRUE(connect_enabled(EV_CONNECT | EV_QUERY_DDL));

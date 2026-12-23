@@ -33,11 +33,15 @@ enum : unsigned long long {
   EV_QUERY_DML = 16,
   EV_QUERY_DCL = 32,
   EV_QUERY_DML_NO_SELECT = 64,
+  /* Not in MariaDB: SELECT statements only (the complement of
+     QUERY_DML_NO_SELECT within QUERY_DML). */
+  EV_QUERY_DML_SELECT = 128,
 };
 /* Any query related bit. */
 constexpr unsigned long long EV_QUERY_ANY = EV_QUERY_ALL | EV_QUERY_DDL |
                                             EV_QUERY_DML | EV_QUERY_DCL |
-                                            EV_QUERY_DML_NO_SELECT;
+                                            EV_QUERY_DML_NO_SELECT |
+                                            EV_QUERY_DML_SELECT;
 
 /*
   Map a SQLCOM_* value to EV_QUERY_* bits.

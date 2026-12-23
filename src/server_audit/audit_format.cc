@@ -26,6 +26,7 @@ namespace server_audit {
   Same groups as MariaDB sql_command_to_cmdtype(), mapped to the MySQL
   SQLCOM_* names. Differences (documented in docs/COMPATIBILITY.md):
    - EVENT DDL is classified as QUERY_DDL.
+   - QUERY_DML_SELECT (not in MariaDB) selects SELECT statements only.
    - ALTER USER, SET PASSWORD and SET DEFAULT ROLE are classified as
      QUERY_DCL.
    - Commands that only exist in newer servers (MySQL 9.x), detected at
@@ -82,7 +83,7 @@ unsigned long long sql_command_to_cmdtype(int sql_command) {
       return EV_QUERY_DML | EV_QUERY_DML_NO_SELECT;
 
     case SQLCOM_SELECT:
-      return EV_QUERY_DML;
+      return EV_QUERY_DML | EV_QUERY_DML_SELECT;
 
     case SQLCOM_CREATE_USER:
     case SQLCOM_CREATE_ROLE:
@@ -115,7 +116,7 @@ bool query_selected(unsigned long long events, unsigned long long cmdtype) {
   if (events & EV_QUERY_ALL) return true;
   return (events & cmdtype &
           (EV_QUERY_DDL | EV_QUERY_DML | EV_QUERY_DML_NO_SELECT |
-           EV_QUERY_DCL)) != 0;
+           EV_QUERY_DCL | EV_QUERY_DML_SELECT)) != 0;
 }
 
 /* ------------------------------------------------------------------ */
